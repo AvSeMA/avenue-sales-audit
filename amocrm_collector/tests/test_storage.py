@@ -69,6 +69,7 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(deal[22], "500")
         self.assertEqual(deal[24], 12500)
         self.assertEqual(deal[25], "379278")
+        self.assertFalse(set(deal).intersection(range(43, 83)))
         self.assertEqual(custom[47], "450")
 
     def test_custom_field_number_uses_documented_amo_id_not_name_or_array_order(self):

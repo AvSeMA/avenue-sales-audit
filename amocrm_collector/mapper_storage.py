@@ -510,12 +510,13 @@ def _doc_values(record: MappedRecord, section_id: int) -> dict[int, Any]:
         tag_ids, tag_names = _tag_values(raw)
         put("tag_ids", tag_ids or None)
         put("tag_names", tag_names or None)
-        for field in raw.get("custom_fields_values", []) or []:
-            if not isinstance(field, Mapping):
-                continue
-            number = _LEAD_AMOCRM_FIELD_NUMBERS.get(str(field.get("field_id", "")))
-            if number is not None:
-                values[number] = _custom_field_value(field)
+        if section_id == 3:
+            for field in raw.get("custom_fields_values", []) or []:
+                if not isinstance(field, Mapping):
+                    continue
+                number = _LEAD_AMOCRM_FIELD_NUMBERS.get(str(field.get("field_id", "")))
+                if number is not None:
+                    values[number] = _custom_field_value(field)
     elif entity == "tasks":
         etype = str(fields.get("entity_type") or raw.get("entity_type") or "").lower()
         entity_id = fields.get("entity_id") or raw.get("entity_id")
