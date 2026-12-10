@@ -42,7 +42,6 @@ _CLIENT_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("33", "value", "telegram_username"),
     ("34", "value", "max_user_id"),
     ("35", "value", "profile_url"),
-    ("36", "value", "chat_ids"),
 )
 
 _AUTHOR_FIELDS: tuple[tuple[str, str, str], ...] = (
