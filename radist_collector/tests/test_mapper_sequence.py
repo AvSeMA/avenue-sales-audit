@@ -1,4 +1,4 @@
-from radist_collector.mapper import _record_id_sequence_floor
+from radist_collector.mapper import _record_id_sequence_floor, _same_source_identity
 
 
 def test_sequence_floor_advances_past_legacy_typed_ids():
@@ -15,3 +15,9 @@ def test_uncalled_sequence_uses_existing_records():
 
 def test_empty_uncalled_sequence_stays_at_zero_floor():
     assert _record_id_sequence_floor(1, False, None, [None]) == 0
+
+
+def test_same_source_parent_must_match_section_kind_and_key():
+    assert _same_source_identity(17, "radist_message", "msg-1", 17, "radist_message", "msg-1")
+    assert not _same_source_identity(3, "leads", "leads:123", 17, "radist_message", "msg-1")
+    assert not _same_source_identity(17, "radist_message", "msg-2", 17, "radist_message", "msg-1")
