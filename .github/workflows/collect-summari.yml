@@ -1,0 +1,46 @@
+name: Collect Summari source data
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Collection mode
+        required: true
+        type: choice
+        options: [incremental, full]
+        default: incremental
+      from_date:
+        description: Inclusive start date for full mode (YYYY-MM-DD)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r summari_collector/requirements.txt
+      - name: Validate full-run date
+        if: inputs.mode == 'full' && inputs.from_date == ''
+        run: echo 'Full mode requires from_date' >&2; exit 1
+      - name: Collect Summari
+        env:
+          SUMMARI_BASE_URL: ${{ secrets.SUMMARI_BASE_URL || 'https://app.summari.ru' }}
+          SUMMARI_COOKIE_HEADER: ${{ secrets.SUMMARI_COOKIE_HEADER }}
+          SUMMARI_USERNAME: ${{ secrets.SUMMARI_USERNAME }}
+          SUMMARI_PASSWORD: ${{ secrets.SUMMARI_PASSWORD }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          FROM_DATE: ${{ inputs.from_date }}
+          COLLECTION_MODE: ${{ inputs.mode }}
+        run: |
+          if [ "$COLLECTION_MODE" = "full" ]; then
+            python -m summari_collector --mode full --from "$FROM_DATE"
+          else
+            python -m summari_collector --mode incremental
+          fi
