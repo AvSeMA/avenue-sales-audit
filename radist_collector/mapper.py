@@ -465,15 +465,22 @@ def run(start_date: str) -> dict[str, int]:
         for contact_id, raw in contact_rows:
             if str(contact_id) in client_raw and isinstance(raw, dict):
                 client_raw[str(contact_id)] = raw
-        # All three writes are one transaction; table locks protect record_id allocation.
+        # Briefly serialize the sequence-floor repair with source_record writers.
+        # The expensive mapping transaction must not hold a table-wide lock on
+        # source_records: that blocks unrelated collectors for the full run.
         with conn.transaction():
             conn.execute(
                 sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE")
                 .format(sql.Identifier("public", "source_records"))
             )
+            counts["record_id_sequence_floor"] = _ensure_record_id_sequence(conn)
+
+        # The shared sequence is now above all pre-existing typed IDs, so new
+        # source_record IDs remain collision-free without locking the global
+        # parent table while we map thousands of rows.
+        with conn.transaction():
             for name in (TABLES["messages"], TABLES["clients"], TABLES["authors"]):
                 conn.execute(sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE").format(sql.Identifier("public", name)))
-            counts["record_id_sequence_floor"] = _ensure_record_id_sequence(conn)
             pairs = (
                 ("messages", "f_001_id_soobshcheniya_radist", 17, "1", "radist_message", messages, message_raw),
                 ("clients", "f_028_id_kontakta_radist", 18, "28", "radist_contact", clients, client_raw),
