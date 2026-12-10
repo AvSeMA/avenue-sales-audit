@@ -2,6 +2,11 @@ name: Collect and map OnlinePBX from 2026-11-01
 
 on:
   workflow_dispatch:
+    inputs:
+      resume_from_utc:
+        description: 'Точка продолжения в ISO-8601 UTC; пусто = начать с 2026-11-01'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -16,9 +21,10 @@ jobs:
     timeout-minutes: 240
     env:
       ONLINEPBX_DOMAIN: ${{ secrets.ONLINEPBX_DOMAIN }}
-      ONLINEPBX_API_KEY: ${{ secrets.ONLINEPBX_KEY }}
+      ONLINEPBX_API_KEY: ${{ secrets.ONLINEPBX_API_KEY }}
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       ONLINEPBX_START_DATE: '2026-11-01'
+      ONLINEPBX_RESUME_FROM_UTC: ${{ inputs.resume_from_utc }}
       ONLINEPBX_EXCLUDED_GATEWAYS: '78462192121,79699992750,73412278095'
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +48,12 @@ jobs:
               raise SystemExit('The exact three approved gateway exclusions must be configured.')
           print('Required configuration is present; secret contents are not printed.')
           PY
-      - name: Collect calls from cutoff
-        run: python -m onlinepbx_collector.app --excluded-gateways "$ONLINEPBX_EXCLUDED_GATEWAYS"
+      - name: Collect calls from cutoff or resume point
+        run: |
+          if [ -n "$ONLINEPBX_RESUME_FROM_UTC" ]; then
+            python -m onlinepbx_collector.app --excluded-gateways "$ONLINEPBX_EXCLUDED_GATEWAYS" --resume-from-utc "$ONLINEPBX_RESUME_FROM_UTC"
+          else
+            python -m onlinepbx_collector.app --excluded-gateways "$ONLINEPBX_EXCLUDED_GATEWAYS"
+          fi
       - name: Map calls to the registered source table
         run: python -m onlinepbx_collector.mapper --start-date "$ONLINEPBX_START_DATE" --excluded-gateways "$ONLINEPBX_EXCLUDED_GATEWAYS"
