@@ -134,10 +134,41 @@ def map_author(mapped: dict[str, Any]) -> dict[str, Any]:
 
 
 def _apply_rows(conn: Any, table: str, identity_column: str, section_id: int,
-                rows: dict[str, dict[str, Any]], *, preserve_nulls: bool = False) -> tuple[int, int]:
-    """Upsert by the documented Radist stable ID, assigning section-local IDs."""
+                rows: dict[str, dict[str, Any]], *, record_kind: str,
+                identity_field_number: str,
+                raw_by_key: dict[str, Any],
+                preserve_nulls: bool = False) -> tuple[int, int]:
+    """Upsert source parents and typed rows by the documented stable ID."""
     if not rows:
         return 0, 0
+    identity_meta = conn.execute(
+        """SELECT registry_id,physical_columns,is_identity_field,update_policy
+           FROM public.field_registry
+           WHERE section_id=%s AND source_field_number=%s""",
+        (section_id, identity_field_number),
+    ).fetchone()
+    if not identity_meta or not identity_meta[2]:
+        raise RuntimeError(f"В field_registry не подтверждено поле идентичности {section_id}:{identity_field_number}.")
+    identity_columns = identity_meta[1] if isinstance(identity_meta[1], dict) else json.loads(identity_meta[1])
+    if identity_columns.get("value") != identity_column:
+        raise RuntimeError(f"Идентификатор {table}.{identity_column} расходится с field_registry.")
+    registry_rows = conn.execute(
+        """SELECT storage_table,physical_columns FROM public.field_registry
+           WHERE section_id=%s ORDER BY registry_id""",
+        (section_id,),
+    ).fetchall()
+    allowed_columns: set[str] = set()
+    for registered_table, physical in registry_rows:
+        if registered_table != table:
+            raise RuntimeError(f"Поле раздела {section_id} указывает на другую таблицу: {registered_table!r}.")
+        physical_map = physical if isinstance(physical, dict) else json.loads(physical)
+        allowed_columns.update(value for value in physical_map.values() if isinstance(value, str))
+    unexpected = set().union(*(row.keys() for row in rows.values())) - allowed_columns
+    if unexpected:
+        raise RuntimeError(f"Колонки {table} отсутствуют в field_registry: {sorted(unexpected)}")
+    policy = str(identity_meta[3]).split(":", 1)[0].strip()
+    if policy not in {"A1", "A2", "A3", "A4", "A5", "A6"}:
+        raise RuntimeError(f"Неизвестная политика обновления секции {section_id}: {policy!r}.")
     ident = sql.Identifier(identity_column)
     tbl = sql.Identifier("public", table)
     existing_rows = conn.execute(
@@ -147,17 +178,51 @@ def _apply_rows(conn: Any, table: str, identity_column: str, section_id: int,
     existing = {str(value): int(record_id) for record_id, value in existing_rows if value is not None}
     if len(existing) != len(existing_rows):
         raise RuntimeError(f"В {table} обнаружены дубли идентификатора {identity_column}; остановлено без записи.")
-    next_id = conn.execute(sql.SQL("SELECT COALESCE(max(record_id), 0) + 1 FROM {}").format(tbl)).fetchone()[0]
     inserted = 0
     updated = 0
     for key, fields in rows.items():
+        raw_payload = raw_by_key.get(key)
+        if raw_payload is None:
+            raw_payload = {"entity_type": record_kind, "record_key": key, "captured_from_radist_message": True}
+        parent = conn.execute(
+            """SELECT record_id,raw_payload FROM public.source_records
+               WHERE section_id=%s AND record_kind=%s AND record_key=%s AND analysis_run_id IS NULL""",
+            (section_id, record_kind, key),
+        ).fetchone()
+        if parent:
+            record_id = int(parent[0])
+            if key in existing and record_id != existing[key]:
+                raise RuntimeError(f"record_id source_records/src не совпадает для {record_kind}={key}; остановлено без записи.")
+            if parent[1] != raw_payload:
+                conn.execute(
+                    "UPDATE public.source_records SET raw_payload=%s,ingested_at=now() WHERE record_id=%s",
+                    (Jsonb(raw_payload), record_id),
+                )
+        else:
+            if key in existing:
+                record_id = existing[key]
+                conn.execute(
+                    """INSERT INTO public.source_records
+                       (record_id,section_id,record_kind,record_key,identity_origin,external_record_id,
+                        key_registry_id,update_policy,raw_payload,source_timezone,timezone_resolution)
+                       VALUES (%s,%s,%s,%s,'source',%s,%s,%s,%s,'Europe/Samara','configured_source_zone')""",
+                    (record_id, section_id, record_kind, key, key, identity_meta[0], policy, Jsonb(raw_payload)),
+                )
+            else:
+                row = conn.execute(
+                    """INSERT INTO public.source_records
+                       (section_id,record_kind,record_key,identity_origin,external_record_id,
+                        key_registry_id,update_policy,raw_payload,source_timezone,timezone_resolution)
+                       VALUES (%s,%s,%s,'source',%s,%s,%s,%s,'Europe/Samara','configured_source_zone')
+                       RETURNING record_id""",
+                    (section_id, record_kind, key, key, identity_meta[0], policy, Jsonb(raw_payload)),
+                ).fetchone()
+                record_id = int(row[0])
         if key in existing:
-            fields["record_id"] = existing[key]
             updated += 1
         else:
-            fields["record_id"] = next_id
-            next_id += 1
             inserted += 1
+        fields["record_id"] = record_id
         fields["section_id"] = section_id
     columns = sorted(set().union(*(row.keys() for row in rows.values())) | {"record_id", "section_id"})
     col_sql = sql.SQL(", ").join(map(sql.Identifier, columns))
@@ -204,13 +269,16 @@ def run(start_date: str) -> dict[str, int]:
                 "Триггеры типизированных разделов требуют эти таблицы; маппинг остановлен до любых записей."
             )
         source_rows = conn.execute(
-            sql.SQL("SELECT mapped FROM {}.records WHERE entity_type='messages' ORDER BY external_id").format(sql.Identifier(schema))
+            sql.SQL("SELECT external_id,raw,mapped FROM {}.records WHERE entity_type='messages' ORDER BY external_id").format(sql.Identifier(schema))
         ).fetchall()
         messages: dict[str, dict[str, Any]] = {}
         clients: dict[str, dict[str, Any]] = {}
         authors: dict[str, dict[str, Any]] = {}
+        message_raw: dict[str, Any] = {}
+        client_raw: dict[str, Any] = {}
+        author_raw: dict[str, Any] = {}
         counts["source_messages"] = len(source_rows)
-        for (mapped,) in source_rows:
+        for external_id, raw, mapped in source_rows:
             if not isinstance(mapped, dict):
                 continue
             sent_at = _dt(mapped.get("sent_at"))
@@ -224,6 +292,7 @@ def run(start_date: str) -> dict[str, int]:
             if message_id is None:
                 continue
             messages[message_id] = map_message(mapped)
+            message_raw[message_id] = raw
             counts["eligible_messages"] += 1
             contact_id = _text(mapped.get("radist_contact_id"))
             if contact_id:
@@ -233,6 +302,7 @@ def run(start_date: str) -> dict[str, int]:
                     if value is not None:
                         target[column] = value
                 target["f_028_id_kontakta_radist"] = contact_id
+                client_raw[contact_id] = {"contact_id": contact_id, "captured_from_radist_message": raw}
             author_id = _text(mapped.get("author_id"))
             if author_id:
                 target = authors.setdefault(author_id, {})
@@ -240,18 +310,27 @@ def run(start_date: str) -> dict[str, int]:
                     if value is not None:
                         target[column] = value
                 target["f_047_id_avtora_soobshcheniya_radist"] = author_id
+                author_raw.setdefault(author_id, {"author_id": author_id, "captured_from_radist_message": raw})
+        contact_rows = conn.execute(
+            sql.SQL("SELECT external_id,raw FROM {}.records WHERE entity_type='contacts'").format(sql.Identifier(schema))
+        ).fetchall()
+        for contact_id, raw in contact_rows:
+            if str(contact_id) in client_raw and isinstance(raw, dict):
+                client_raw[str(contact_id)] = raw
         # All three writes are one transaction; table locks protect record_id allocation.
         with conn.transaction():
             for name in (TABLES["messages"], TABLES["clients"], TABLES["authors"]):
                 conn.execute(sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE").format(sql.Identifier("public", name)))
             pairs = (
-                ("messages", "f_001_id_soobshcheniya_radist", 17, messages),
-                ("clients", "f_028_id_kontakta_radist", 18, clients),
-                ("authors", "f_047_id_avtora_soobshcheniya_radist", 19, authors),
+                ("messages", "f_001_id_soobshcheniya_radist", 17, "1", "radist_message", messages, message_raw),
+                ("clients", "f_028_id_kontakta_radist", 18, "28", "radist_contact", clients, client_raw),
+                ("authors", "f_047_id_avtora_soobshcheniya_radist", 19, "47", "radist_author", authors, author_raw),
             )
-            for kind, identity, section, data in pairs:
+            for kind, identity, section, identity_number, record_kind, data, raw_payloads in pairs:
                 ins, upd = _apply_rows(
                     conn, TABLES[kind], identity, section, data,
+                    record_kind=record_kind, identity_field_number=identity_number,
+                    raw_by_key=raw_payloads,
                     preserve_nulls=(kind != "messages"),
                 )
                 counts[f"{kind}_inserted"] = ins
