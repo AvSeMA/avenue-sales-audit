@@ -38,6 +38,33 @@ def _record_id_sequence_floor(
     return max(values, default=0)
 
 
+def _same_source_identity(
+    actual_section: int,
+    actual_kind: str,
+    actual_key: str,
+    expected_section: int,
+    expected_kind: str,
+    expected_key: str,
+) -> bool:
+    return (
+        actual_section == expected_section
+        and actual_kind == expected_kind
+        and actual_key == expected_key
+    )
+
+
+def _reassign_typed_record_id(conn: Any, table: Any, identity: Any, key: str, record_id: int) -> None:
+    conn.execute("SELECT set_config('avenue.record_id_rekey','on',true)")
+    row = conn.execute(
+        sql.SQL("UPDATE {} SET record_id=%s WHERE {}=%s RETURNING record_id")
+        .format(table, identity),
+        (record_id, key),
+    ).fetchone()
+    conn.execute("SELECT set_config('avenue.record_id_rekey','off',true)")
+    if not row:
+        raise RuntimeError(f"Не найдена строка {key} для переназначения record_id.")
+
+
 def _ensure_record_id_sequence(conn: Any) -> int:
     """Advance the unified record sequence past legacy typed-table IDs.
 
@@ -198,10 +225,10 @@ def _apply_rows(conn: Any, table: str, identity_column: str, section_id: int,
                 rows: dict[str, dict[str, Any]], *, record_kind: str,
                 identity_field_number: str,
                 raw_by_key: dict[str, Any],
-                preserve_nulls: bool = False) -> tuple[int, int]:
+                preserve_nulls: bool = False) -> tuple[int, int, int]:
     """Upsert source parents and typed rows by the documented stable ID."""
     if not rows:
-        return 0, 0
+        return 0, 0, 0
     identity_meta = conn.execute(
         """SELECT registry_id,physical_columns,is_identity_field,update_policy
            FROM public.field_registry
@@ -239,26 +266,83 @@ def _apply_rows(conn: Any, table: str, identity_column: str, section_id: int,
     existing = {str(value): int(record_id) for record_id, value in existing_rows if value is not None}
     if len(existing) != len(existing_rows):
         raise RuntimeError(f"В {table} обнаружены дубли идентификатора {identity_column}; остановлено без записи.")
+
+    parent_rows = conn.execute(
+        """SELECT record_id,record_key,raw_payload FROM public.source_records
+           WHERE section_id=%s AND record_kind=%s AND record_key=ANY(%s)
+             AND analysis_run_id IS NULL""",
+        (section_id, record_kind, list(rows)),
+    ).fetchall()
+    parents: dict[str, tuple[int, Any]] = {}
+    for record_id, record_key, raw_payload in parent_rows:
+        key = str(record_key)
+        if key in parents:
+            raise RuntimeError(f"В source_records найдены дубли ключа {record_kind}={key}; остановлено без записи.")
+        parents[key] = (int(record_id), raw_payload)
+
+    reassignments = 0
+    # If a correct parent already exists under a different ID, bring the typed
+    # row back in sync before checking legacy IDs occupied by another section.
+    for key, (parent_record_id, _) in parents.items():
+        if key in existing and existing[key] != parent_record_id:
+            _reassign_typed_record_id(conn, tbl, ident, key, parent_record_id)
+            existing[key] = parent_record_id
+            reassignments += 1
+
+    # Existing typed rows may have legacy IDs that are now occupied by a
+    # different section's global source_records parent. Reassign only those
+    # rows (or rows whose proper parent already has a different ID), preserving
+    # the stable external ID and all source fields.
+    collisions = conn.execute(
+        sql.SQL("""SELECT t.{},t.record_id,sr.section_id,sr.record_kind,sr.record_key
+                   FROM {} AS t JOIN public.source_records AS sr USING(record_id)
+                   WHERE t.{}=ANY(%s)""").format(ident, tbl, ident),
+        (list(rows),),
+    ).fetchall()
+    for identity_value, old_record_id, owner_section, owner_kind, owner_key in collisions:
+        key = str(identity_value)
+        if _same_source_identity(
+            int(owner_section), str(owner_kind), str(owner_key),
+            section_id, record_kind, key,
+        ):
+            continue
+        raw_payload = raw_by_key.get(key)
+        if raw_payload is None:
+            raw_payload = {"entity_type": record_kind, "record_key": key, "captured_from_radist_message": True}
+        if key not in parents:
+            parent_row = conn.execute(
+                """INSERT INTO public.source_records
+                   (section_id,record_kind,record_key,identity_origin,external_record_id,
+                    key_registry_id,update_policy,raw_payload,source_timezone,timezone_resolution)
+                   VALUES (%s,%s,%s,'source',%s,%s,%s,%s,'Europe/Samara','configured_source_zone')
+                   RETURNING record_id""",
+                (section_id, record_kind, key, key, identity_meta[0], policy, Jsonb(raw_payload)),
+            ).fetchone()
+            parents[key] = (int(parent_row[0]), raw_payload)
+        target_record_id = parents[key][0]
+        if target_record_id == int(old_record_id):
+            raise RuntimeError(f"Коллизия record_id для {record_kind}={key} не разрешена; остановлено без записи.")
+        _reassign_typed_record_id(conn, tbl, ident, key, target_record_id)
+        existing[key] = target_record_id
+        reassignments += 1
+
     inserted = 0
     updated = 0
     for key, fields in rows.items():
         raw_payload = raw_by_key.get(key)
         if raw_payload is None:
             raw_payload = {"entity_type": record_kind, "record_key": key, "captured_from_radist_message": True}
-        parent = conn.execute(
-            """SELECT record_id,raw_payload FROM public.source_records
-               WHERE section_id=%s AND record_kind=%s AND record_key=%s AND analysis_run_id IS NULL""",
-            (section_id, record_kind, key),
-        ).fetchone()
+        parent = parents.get(key)
         if parent:
-            record_id = int(parent[0])
+            record_id, parent_raw_payload = parent
             if key in existing and record_id != existing[key]:
                 raise RuntimeError(f"record_id source_records/src не совпадает для {record_kind}={key}; остановлено без записи.")
-            if parent[1] != raw_payload:
+            if parent_raw_payload != raw_payload:
                 conn.execute(
                     "UPDATE public.source_records SET raw_payload=%s,ingested_at=now() WHERE record_id=%s",
                     (Jsonb(raw_payload), record_id),
                 )
+                parents[key] = (record_id, raw_payload)
         else:
             if key in existing:
                 record_id = existing[key]
@@ -301,7 +385,7 @@ def _apply_rows(conn: Any, table: str, identity_column: str, section_id: int,
                      for col in columns) for row in rows.values()]
     with conn.cursor() as cur:
         cur.executemany(statement, values)
-    return inserted, updated
+    return inserted, updated, reassignments
 
 
 def run(start_date: str) -> dict[str, int]:
@@ -317,8 +401,11 @@ def run(start_date: str) -> dict[str, int]:
 
     counts = {"source_messages": 0, "eligible_messages": 0,
               "messages_inserted": 0, "messages_updated": 0,
+              "messages_record_ids_reassigned": 0,
               "clients_inserted": 0, "clients_updated": 0,
+              "clients_record_ids_reassigned": 0,
               "authors_inserted": 0, "authors_updated": 0,
+              "authors_record_ids_reassigned": 0,
               "before_cutoff_skipped": 0, "invalid_timestamp_skipped": 0}
     with psycopg.connect(database_url) as conn:
         prerequisites = conn.execute(
@@ -393,7 +480,7 @@ def run(start_date: str) -> dict[str, int]:
                 ("authors", "f_047_id_avtora_soobshcheniya_radist", 19, "47", "radist_author", authors, author_raw),
             )
             for kind, identity, section, identity_number, record_kind, data, raw_payloads in pairs:
-                ins, upd = _apply_rows(
+                ins, upd, reassigned = _apply_rows(
                     conn, TABLES[kind], identity, section, data,
                     record_kind=record_kind, identity_field_number=identity_number,
                     raw_by_key=raw_payloads,
@@ -401,6 +488,7 @@ def run(start_date: str) -> dict[str, int]:
                 )
                 counts[f"{kind}_inserted"] = ins
                 counts[f"{kind}_updated"] = upd
+                counts[f"{kind}_record_ids_reassigned"] = reassigned
     return counts
 
 
