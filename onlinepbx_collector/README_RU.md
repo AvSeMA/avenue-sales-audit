@@ -5,7 +5,7 @@
 Создайте в настройках репозитория → **Settings → Secrets and variables → Actions**:
 
 - `ONLINEPBX_DOMAIN` — домен аккаунта OnlinePBX (без `https://`; например `company.onpbx.ru`).
-- `ONLINEPBX_API_KEY` — API-ключ из панели OnlinePBX.
+- `ONLINEPBX_KEY` — API-ключ из панели OnlinePBX.
 - `DATABASE_URL` — строка подключения Supabase PostgreSQL, используемая остальными workflow проекта.
 
 Workflow автоматически исключает три согласованные линии `78462192121`, `79699992750`, `73412278095` по точному значению `gateway` (без учета регистра). Менять список можно только после сверки с владельцем проекта и источником-спецификацией.
