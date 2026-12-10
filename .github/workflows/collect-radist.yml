@@ -2,6 +2,12 @@ name: Collect and map RADIST from 2026-11-01
 
 on:
   workflow_dispatch:
+    inputs:
+      map_only:
+        description: Map already collected RADIST rows without calling the RADIST API
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,6 +24,7 @@ jobs:
       RADIST_API_KEY: ${{ secrets.RADIST_API_KEY }}
       RADIST_COMPANY_ID: ${{ vars.RADIST_COMPANY_ID || secrets.RADIST_COMPANY_ID }}
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      RADIST_MAP_ONLY: ${{ inputs.map_only }}
       RADIST_CONNECTION_IDS: "81082,87228,76759"
       RADIST_START_DATE: "2026-11-01"
       RADIST_DB_SCHEMA: radist_raw
@@ -35,13 +42,15 @@ jobs:
         run: |
           python - <<'PY'
           import os
-          required = ("RADIST_API_KEY", "RADIST_COMPANY_ID", "DATABASE_URL")
+          map_only = os.getenv("RADIST_MAP_ONLY", "false").lower() == "true"
+          required = ("DATABASE_URL",) if map_only else ("RADIST_API_KEY", "RADIST_COMPANY_ID", "DATABASE_URL")
           missing = [name for name in required if not os.getenv(name)]
           if missing:
               raise SystemExit("Missing GitHub Actions secret/variable(s): " + ", ".join(missing))
           print("Required RADIST and database configuration is present.")
           PY
       - name: Check RADIST API key access
+        if: ${{ inputs.map_only != true }}
         run: |
           python - <<'PY'
           import os
@@ -75,6 +84,7 @@ jobs:
                   raise SystemExit("RADIST_COMPANY_ID does not match the API key's company.")
           PY
       - name: Collect RADIST messages from cutoff
+        if: ${{ inputs.map_only != true }}
         run: python -m radist_collector.app --mode initial
       - name: Map messages, clients, and authors into source tables
         run: python -m radist_collector.mapper --start-date 2026-11-01
