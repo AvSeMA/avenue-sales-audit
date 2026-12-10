@@ -41,6 +41,39 @@ jobs:
               raise SystemExit("Missing GitHub Actions secret/variable(s): " + ", ".join(missing))
           print("Required RADIST and database configuration is present.")
           PY
+      - name: Check RADIST API key access
+        run: |
+          python - <<'PY'
+          import os
+          import httpx
+
+          response = httpx.get(
+              "https://api.radist.online/v2/users/me",
+              headers={"X-Api-Key": os.environ["RADIST_API_KEY"]},
+              timeout=20,
+          )
+          if response.status_code != 200:
+              raise SystemExit(f"RADIST API-key check returned HTTP {response.status_code}.")
+          profile = response.json()
+          scopes = profile.get("scopes")
+          if isinstance(scopes, list):
+              missing_scopes = {"connections", "messaging"} - {str(scope) for scope in scopes}
+              print(
+                  "RADIST access check: "
+                  f"connections_scope={('connections' not in missing_scopes)}, "
+                  f"messaging_scope={('messaging' not in missing_scopes)}"
+              )
+              if missing_scopes:
+                  raise SystemExit("The RADIST API key lacks a required scope.")
+          else:
+              print("RADIST API key accepted; scope metadata is unavailable from the profile endpoint.")
+          companies = profile.get("companies")
+          if isinstance(companies, list):
+              company_matches = str(os.environ["RADIST_COMPANY_ID"]) in {str(value) for value in companies}
+              print(f"Configured company is available to this key: {company_matches}")
+              if not company_matches:
+                  raise SystemExit("RADIST_COMPANY_ID does not match the API key's company.")
+          PY
       - name: Collect RADIST messages from cutoff
         run: python -m radist_collector.app --mode initial
       - name: Map messages, clients, and authors into source tables
