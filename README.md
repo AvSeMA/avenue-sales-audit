@@ -2,30 +2,18 @@
 
 Проект для сбора и аудита данных продаж из amoCRM, Radist, Summari и OnlinePBX.
 
-## Восстановленная основа
+## Восстановленная основа v0.4
 
-В [архиве v0.3](avenue_sales_audit_recovery_v0.3.zip) входят доступный сборщик amoCRM, новый GET-only сборщик Radist API v2, тесты и два документа карты данных. Radist реализован по официальным API-схеме и документации: чат-index с cursor, сообщения с временной пагинацией, карточки контактов и профили мессенджеров. Начальная дата Radist — 01.01.2026 (Europe/Samara). Режим resume продолжает checkpoint; режим incremental перечитывает 24 часа с перекрытием. Полная начальная загрузка не запускалась.
+В [архиве v0.4](avenue_sales_audit_recovery_v0.4.zip) находятся сборщики amoCRM, Radist и OnlinePBX, тесты, документы карты данных и отчёт о соответствии. Сборщик OnlinePBX загружает историю по явно заданному диапазону, разбитому на окна до шести дней, сохраняет сырой JSON, выполняет upsert по UUID и продолжает с незавершённых окон.
 
-Сборщики Summari и OnlinePBX и автоматические workflow в этом пакете пока не восстановлены. Код создает изолированную схему radist_raw только при запуске сборщика. Ни один внешний сбор или запись в production БД во время подготовки версии 0.3 не выполнялись.
+Для OnlinePBX требуются секрет ONLINEPBX_API_KEY формата key_id:key, параметры базы и три утверждённых значения исключаемых линий в ONLINEPBX_EXCLUDED_LINES. Спецификация требует исключать три линии, но их значения в документах не указаны. Поля направления и менеджера не угадываются, пока их семантика не проверена. Записи аудио не скачиваются.
+
+Сборщик Radist начинает с 01.01.2026 (Europe/Samara), режим resume продолжает checkpoint; сбор amoCRM ограничивает сделки воронкой «Физ. отдел» и сохраняет полный справочник контактов. Сборщик Summari и автоматические workflow ещё не восстановлены. Ни один полный сбор или запрос к production не запускался при подготовке версии 0.4.
 
 ## Проверки
 
-- amoCRM: 17 локальных unit-тестов проходят.
-- Radist: 15 локальных unit-тестов на mock-транспорте и fake storage проходят.
-- compileall проходит для обоих пакетов.
+- OnlinePBX: 12 unit-тестов на mock HTTP/fake storage.
+- amoCRM и Radist: 32 unit-теста.
+- compileall проходит для всех трёх сборщиков.
 
-Проверка полей, режимов и ограничений: COLLECTOR_COMPLIANCE.md и radist_collector/FIELD_MAP_RU.md.
-
-## Локальный запуск
-
-Установите зависимости соответствующего пакета и заполните .env на основе его .env.example.
-
-Установка Radist: python -m pip install -r radist_collector/requirements.txt
-
-Обычный запуск с продолжением: python -m radist_collector.app --mode resume
-
-Подробности API, checkpoint, лимитов и переменных окружения — в radist_collector/README_RU.md.
-
-Не запускайте режим initial, если не требуется полная первичная история от 01.01.2026.
-
-Секреты и пароли в репозитории и архиве отсутствуют.
+Запуск OnlinePBX: заполнить .env на основе onlinepbx_collector/.env.example, установить onlinepbx_collector/requirements.txt, затем задать --start YYYY-MM-DD --end YYYY-MM-DD. Подробности и ограничения — в onlinepbx_collector/README_RU.md и COLLECTOR_COMPLIANCE.md.
