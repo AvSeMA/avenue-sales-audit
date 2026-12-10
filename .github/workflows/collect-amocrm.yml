@@ -30,7 +30,7 @@ jobs:
       - name: Install dependencies and test collector
         run: |
           python -m pip install -r recovery/amocrm_collector/requirements.txt pytest
-          python -m pytest -q recovery/amocrm_collector/tests
+          PYTHONPATH=recovery python -m pytest -q recovery/amocrm_collector/tests
       - name: Validate start date
         env:
           START_DATE: ${{ inputs.start_date }}
