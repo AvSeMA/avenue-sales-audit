@@ -30,12 +30,19 @@ jobs:
       - name: Install dependencies and test collector
         run: |
           python -m pip install -r recovery/amocrm_collector/requirements.txt pytest
-          PYTHONPATH=recovery python -m pytest -q recovery/amocrm_collector/tests
+          python -m pytest -q recovery/amocrm_collector/tests
       - name: Validate start date
         env:
           START_DATE: ${{ inputs.start_date }}
         run: |
           PYTHONPATH=recovery python -c 'import os; from amocrm_collector.date_scope import start_timestamp; print(start_timestamp(os.environ["START_DATE"]))'
+      - name: Validate required credentials
+        env:
+          AMOCRM_ACCESS_TOKEN: ${{ secrets.AMOCRM_ACCESS_TOKEN }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL || secrets.DATABASE_SESSION_POOLER }}
+        run: |
+          test -n "$AMOCRM_ACCESS_TOKEN" || { echo "::error::GitHub Actions secret AMOCRM_ACCESS_TOKEN is missing"; exit 1; }
+          test -n "$DATABASE_URL" || { echo "::error::GitHub Actions secret DATABASE_URL or DATABASE_SESSION_POOLER is missing"; exit 1; }
       - name: Validate target Supabase project
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL || secrets.DATABASE_SESSION_POOLER }}
