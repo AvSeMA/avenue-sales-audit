@@ -749,6 +749,35 @@ class AmoCRMMapperStore:
         self.label_cache[key] = label
         return label
 
+    def _find_existing_typed_record(self, table: str, identity_column: str,
+                                    identity_value: Any, section_id: int,
+                                    entity_type: str, external_id: str):
+        """Find projections by canonical parent ID, including derived sections."""
+        from psycopg import sql
+        if identity_column == "record_id":
+            # Sections 3 and 13 use source_records.record_id as their typed PK.
+            # Their numeric external ID is not that PK. Look up the parent by
+            # its natural key first; retain a fallback for legacy rows without
+            # a parent, whose deterministic record_id was written directly.
+            record_key = f"{entity_type}:{external_id}"
+            return self.conn.execute(
+                sql.SQL("""
+                    SELECT typed.record_id
+                    FROM public.{} typed
+                    LEFT JOIN public.source_records sr ON sr.record_id=typed.record_id
+                    WHERE (sr.section_id=%s AND sr.record_kind=%s AND sr.record_key=%s
+                           AND sr.analysis_run_id IS NULL)
+                       OR (sr.record_id IS NULL AND typed.record_id=%s)
+                    LIMIT 1
+                """).format(sql.Identifier(table)),
+                (section_id, entity_type, record_key, identity_value),
+            ).fetchone()
+        return self.conn.execute(
+            sql.SQL("SELECT record_id FROM public.{} WHERE {}=%s LIMIT 1").format(
+                sql.Identifier(table), sql.Identifier(identity_column)
+            ), (identity_value,),
+        ).fetchone()
+
     def _ensure_source_record(self, section_id: int, entity_type: str, external_id: str,
                               existing_record_id: int | None, raw: Mapping[str, Any],
                               identity_number: int) -> int:
@@ -913,11 +942,9 @@ class AmoCRMMapperStore:
         if identity_column != "record_id":
             payload.setdefault(identity_column, external_id)
         identity_value = payload[identity_column]
-        found = self.conn.execute(
-            sql.SQL("SELECT record_id FROM public.{} WHERE {}=%s LIMIT 1").format(
-                sql.Identifier(table), sql.Identifier(identity_column)
-            ), (identity_value,),
-        ).fetchone()
+        found = self._find_existing_typed_record(
+            table, identity_column, identity_value, section_id, entity_type, external_id
+        )
         source_record_id = self._ensure_source_record(
             section_id, entity_type, external_id,
             int(found[0]) if found else None,

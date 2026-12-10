@@ -232,6 +232,22 @@ class StorageTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Не удалось привязать amoCRM row"):
             store._ensure_source_record(2, "leads", "501", 77, {"id": 501}, 22)
 
+    def test_derived_projection_finds_existing_row_by_canonical_parent(self):
+        store = object.__new__(AmoCRMMapperStore)
+        store.conn = Mock()
+        response = Mock()
+        response.fetchone.return_value = (152983,)
+        store.conn.execute.return_value = response
+
+        self.assertEqual(store._find_existing_typed_record(
+            "src_03_amocrm_custom_fields", "record_id", 43886531,
+            3, "leads", "43886531",
+        ), (152983,))
+        statement, params = store.conn.execute.call_args.args
+        self.assertIn("LEFT JOIN public.source_records", str(statement))
+        self.assertIn("sr.record_key=%s", str(statement))
+        self.assertEqual(params, (3, "leads", "leads:43886531", 43886531))
+
 
 if __name__ == "__main__":
     unittest.main()
