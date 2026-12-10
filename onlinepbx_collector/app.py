@@ -78,6 +78,7 @@ def main() -> int:
     load_dotenv()
     parser = argparse.ArgumentParser(description="Collect OnlinePBX call history from 2026-11-01")
     parser.add_argument("--excluded-gateways", default=os.getenv("ONLINEPBX_EXCLUDED_GATEWAYS", ""))
+    parser.add_argument("--resume-from-utc", default=os.getenv("ONLINEPBX_RESUME_FROM_UTC", ""), help="Optional ISO-8601 UTC start for resuming after a completed window")
     args = parser.parse_args()
     required = ("ONLINEPBX_DOMAIN", "ONLINEPBX_API_KEY", "DATABASE_URL")
     missing = [name for name in required if not os.getenv(name)]
@@ -88,9 +89,19 @@ def main() -> int:
 
     client = OnlinePBXClient(os.environ["ONLINEPBX_DOMAIN"], os.environ["ONLINEPBX_API_KEY"])
     conn = psycopg.connect(os.environ["DATABASE_URL"])
+    # Reconcile the shared PK sequence with committed rows before writing.
+    conn.execute("SELECT setval(pg_get_serial_sequence('public.source_records','record_id')::regclass, GREATEST((SELECT COALESCE(MAX(record_id),1) FROM public.source_records), (SELECT last_value FROM public.source_records_record_id_seq)), true)")
+    conn.commit()
     run_id = _insert_run(conn)
     seen = saved = excluded = 0
     start_dt = datetime.combine(CUTOFF, dtime.min, tzinfo=SAMARA).astimezone(UTC)
+    if args.resume_from_utc.strip():
+        resume = datetime.fromisoformat(args.resume_from_utc.strip().replace("Z", "+00:00"))
+        if resume.tzinfo is None:
+            raise SystemExit("--resume-from-utc должен содержать UTC offset, например +00:00")
+        start_dt = resume.astimezone(UTC)
+        if start_dt < datetime.combine(CUTOFF, dtime.min, tzinfo=SAMARA).astimezone(UTC):
+            raise SystemExit("Точка возобновления не может быть раньше 2026-11-01 Europe/Samara")
     end_dt = datetime.now(UTC)
     cursor = start_dt
     try:
