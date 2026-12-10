@@ -1,0 +1,48 @@
+name: Collect and map OnlinePBX from 2026-11-01
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: onlinepbx-initial-2026-11-01
+  cancel-in-progress: false
+
+jobs:
+  collect-and-map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      ONLINEPBX_DOMAIN: ${{ secrets.ONLINEPBX_DOMAIN }}
+      ONLINEPBX_API_KEY: ${{ secrets.ONLINEPBX_API_KEY }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      ONLINEPBX_START_DATE: '2026-11-01'
+      ONLINEPBX_EXCLUDED_GATEWAYS: '78462192121,79699992750,73412278095'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: onlinepbx_collector/requirements.txt
+      - name: Install collector dependencies
+        run: python -m pip install -r onlinepbx_collector/requirements.txt
+      - name: Validate configuration
+        run: |
+          python - <<'PY'
+          import os
+          required = ('ONLINEPBX_DOMAIN', 'ONLINEPBX_API_KEY', 'DATABASE_URL', 'ONLINEPBX_EXCLUDED_GATEWAYS')
+          missing = [key for key in required if not os.getenv(key)]
+          if missing:
+              raise SystemExit('Missing GitHub secret: ' + ', '.join(missing))
+          gateways = {x.strip() for x in os.environ['ONLINEPBX_EXCLUDED_GATEWAYS'].split(',') if x.strip()}
+          if gateways != {'78462192121', '79699992750', '73412278095'}:
+              raise SystemExit('The exact three approved gateway exclusions must be configured.')
+          print('Required configuration is present; secret contents are not printed.')
+          PY
+      - name: Collect calls from cutoff
+        run: python -m onlinepbx_collector.app --excluded-gateways "$ONLINEPBX_EXCLUDED_GATEWAYS"
+      - name: Map calls to the registered source table
+        run: python -m onlinepbx_collector.mapper --start-date "$ONLINEPBX_START_DATE" --excluded-gateways "$ONLINEPBX_EXCLUDED_GATEWAYS"
