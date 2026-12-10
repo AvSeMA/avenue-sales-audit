@@ -600,6 +600,7 @@ class AmoCRMMapperStore:
         self.section_tables: dict[int, str] = {}
         self.identity: dict[int, str] = {}
         self.identity_registry: dict[int, set[int]] = {}
+        self.identity_registry_fields: dict[tuple[int, str], int] = {}
         self.section_policy: dict[int, str] = {}
         self.label_cache: dict[tuple[int, int, str], str | None] = {}
         self._load_registry()
@@ -654,13 +655,15 @@ class AmoCRMMapperStore:
         for section_id, field_number in _SECTION_IDENTITY_FIELD.items():
             self.identity[section_id] = str(field_number)
         identity_rows = self.conn.execute("""
-            SELECT rif.section_id, rif.registry_id
+            SELECT rif.section_id, fr.source_field_number, rif.registry_id
             FROM public.record_identity_fields rif
+            JOIN public.field_registry fr ON fr.section_id=rif.section_id AND fr.registry_id=rif.registry_id
             JOIN public.field_sections fs USING (section_id)
             WHERE fs.source_name='amoCRM' AND fs.section_id BETWEEN 1 AND 14
         """).fetchall()
-        for section_id, registry_id in identity_rows:
+        for section_id, field_number, registry_id in identity_rows:
             self.identity_registry.setdefault(int(section_id), set()).add(int(registry_id))
+            self.identity_registry_fields[(int(section_id), str(field_number))] = int(registry_id)
 
         # Preserve the already populated typed sections while adopting their
         # pre-existing record IDs into source_records. Advance its existing
@@ -752,16 +755,8 @@ class AmoCRMMapperStore:
         """Resolve the documented parent record for a typed projection row."""
         key = str(external_id)
         identity_registry = None
-        if section_id not in {3, 13} and (
-            identity_number in _FIELDS.get(entity_type, {}).values()
-            or identity_number in self.identity_registry.get(section_id, set())
-        ):
-            row = self.conn.execute("""
-                SELECT registry_id FROM public.field_registry
-                WHERE section_id=%s AND source_field_number=%s LIMIT 1
-            """, (section_id, str(identity_number))).fetchone()
-            if row and int(row[0]) in self.identity_registry.get(section_id, set()):
-                identity_registry = int(row[0])
+        if section_id not in {3, 13}:
+            identity_registry = self.identity_registry_fields.get((section_id, str(identity_number)))
 
         # Custom-field projections and enum variants are derived from a source
         # object, not independent API identities in the approved schema.
@@ -771,26 +766,6 @@ class AmoCRMMapperStore:
         key_registry_id = identity_registry if is_source else None
         record_key = key if is_source else f"{entity_type}:{key}"
         policy = self.section_policy.get(section_id, "A1")
-        existing = self.conn.execute("""
-            SELECT record_id FROM public.source_records
-            WHERE section_id=%s AND record_kind=%s AND record_key=%s AND analysis_run_id IS NULL
-            LIMIT 1
-        """, (section_id, entity_type, record_key)).fetchone()
-        if existing:
-            if policy != "A2":
-                raw_json = json.dumps(dict(raw), ensure_ascii=False, separators=(",", ":"))
-                self.conn.execute("""
-                    UPDATE public.source_records
-                    SET raw_payload=%s::jsonb, source_created_at=COALESCE(source_created_at,%s),
-                        source_updated_at=%s, ingested_at=now()
-                    WHERE record_id=%s
-                      AND (raw_payload IS DISTINCT FROM %s::jsonb
-                           OR source_updated_at IS DISTINCT FROM %s)
-                """, (raw_json, _source_timestamp(raw.get("created_at")),
-                      _source_timestamp(raw.get("updated_at")), int(existing[0]), raw_json,
-                      _source_timestamp(raw.get("updated_at"))))
-            return int(existing[0])
-
         # For legacy typed rows the prior raw payload is unknown. Store an empty
         # historical payload, then let the incoming typed update be versioned by
         # the existing database trigger. Fresh records keep the full API object.
@@ -799,38 +774,77 @@ class AmoCRMMapperStore:
         created_at = _source_timestamp(raw.get("created_at"))
         updated_at = _source_timestamp(raw.get("updated_at"))
         if existing_record_id is not None:
-            occupied = self.conn.execute(
-                "SELECT section_id FROM public.source_records WHERE record_id=%s", (existing_record_id,)
-            ).fetchone()
-            if occupied:
-                raise RuntimeError(
-                    f"Legacy amoCRM row record_id={existing_record_id} is already owned by source section {occupied[0]}"
-                )
-            row = self.conn.execute("""
+            if policy == "A2":
+                row = self.conn.execute("""
+                    INSERT INTO public.source_records
+                        (record_id,section_id,record_kind,record_key,identity_origin,
+                         external_record_id,key_registry_id,update_policy,raw_payload,
+                         source_created_at,source_updated_at,timezone_resolution)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
+                    ON CONFLICT (record_id) DO NOTHING
+                    RETURNING record_id,section_id,record_kind
+                """, (existing_record_id, section_id, entity_type, record_key, identity_origin,
+                      external_record_id, key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+                if row is None:
+                    row = self.conn.execute(
+                        "SELECT record_id,section_id,record_kind FROM public.source_records WHERE record_id=%s",
+                        (existing_record_id,),
+                    ).fetchone()
+            else:
+                row = self.conn.execute("""
                 INSERT INTO public.source_records
                     (record_id,section_id,record_kind,record_key,identity_origin,
                      external_record_id,key_registry_id,update_policy,raw_payload,
                      source_created_at,source_updated_at,timezone_resolution)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
-                RETURNING record_id
-            """, (existing_record_id, section_id, entity_type, record_key, identity_origin,
-                  external_record_id, key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+                ON CONFLICT (record_id) DO UPDATE
+                    SET raw_payload=EXCLUDED.raw_payload,
+                        source_created_at=COALESCE(source_records.source_created_at,EXCLUDED.source_created_at),
+                        source_updated_at=EXCLUDED.source_updated_at
+                    WHERE source_records.section_id=EXCLUDED.section_id
+                      AND source_records.record_kind=EXCLUDED.record_kind
+                RETURNING record_id,section_id,record_kind
+                """, (existing_record_id, section_id, entity_type, record_key, identity_origin,
+                      external_record_id, key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+            if not row:
+                raise RuntimeError(f"Не удалось привязать amoCRM row к source_records: {section_id}/{record_key}")
+            if int(row[1]) != section_id or str(row[2]) != entity_type:
+                raise RuntimeError(f"Legacy amoCRM row record_id={existing_record_id} conflicts with source_records")
             return int(row[0])
 
-        row = self.conn.execute("""
-            INSERT INTO public.source_records
-                (section_id,record_kind,record_key,identity_origin,external_record_id,
-                 key_registry_id,update_policy,raw_payload,source_created_at,source_updated_at,
-                 timezone_resolution)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
-            ON CONFLICT (section_id,record_kind,record_key) WHERE analysis_run_id IS NULL
-            DO UPDATE SET raw_payload=EXCLUDED.raw_payload,
-                          source_updated_at=EXCLUDED.source_updated_at, ingested_at=now()
-            WHERE source_records.raw_payload IS DISTINCT FROM EXCLUDED.raw_payload
-               OR source_records.source_updated_at IS DISTINCT FROM EXCLUDED.source_updated_at
-            RETURNING record_id
-        """, (section_id, entity_type, record_key, identity_origin, external_record_id,
-              key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+        if policy == "A2":
+            row = self.conn.execute("""
+                INSERT INTO public.source_records
+                    (section_id,record_kind,record_key,identity_origin,external_record_id,
+                     key_registry_id,update_policy,raw_payload,source_created_at,source_updated_at,
+                     timezone_resolution)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
+                ON CONFLICT (section_id,record_kind,record_key) WHERE analysis_run_id IS NULL DO NOTHING
+                RETURNING record_id
+            """, (section_id, entity_type, record_key, identity_origin, external_record_id,
+                  key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+            if row is None:
+                row = self.conn.execute("""
+                    SELECT record_id FROM public.source_records
+                    WHERE section_id=%s AND record_kind=%s AND record_key=%s AND analysis_run_id IS NULL
+                    LIMIT 1
+                """, (section_id, entity_type, record_key)).fetchone()
+        else:
+            row = self.conn.execute("""
+                INSERT INTO public.source_records
+                    (section_id,record_kind,record_key,identity_origin,external_record_id,
+                     key_registry_id,update_policy,raw_payload,source_created_at,source_updated_at,
+                     timezone_resolution)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
+                ON CONFLICT (section_id,record_kind,record_key) WHERE analysis_run_id IS NULL
+                DO UPDATE SET raw_payload=EXCLUDED.raw_payload,
+                              source_created_at=COALESCE(source_records.source_created_at,EXCLUDED.source_created_at),
+                              source_updated_at=EXCLUDED.source_updated_at
+                RETURNING record_id
+            """, (section_id, entity_type, record_key, identity_origin, external_record_id,
+                  key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+        if not row:
+            raise RuntimeError(f"Не удалось создать amoCRM source_record: {section_id}/{record_key}")
         return int(row[0])
 
     def _upsert(self, section_id: int, entity_type: str, external_id: str,
@@ -918,12 +932,15 @@ class AmoCRMMapperStore:
             if self.section_policy.get(section_id) == "A2":
                 return
             updates = {k: v for k, v in payload.items() if k not in {"record_id", "section_id"}}
-            assignments = sql.SQL(", ").join(sql.SQL("{}=%s").format(sql.Identifier(k)) for k in updates)
-            self.conn.execute(
-                sql.SQL("UPDATE public.{} SET {} WHERE record_id=%s").format(
-                    sql.Identifier(table), assignments
-                ), (*updates.values(), found[0]),
-            )
+            if updates:
+                assignments = sql.SQL(", ").join(sql.SQL("{}=%s").format(sql.Identifier(k)) for k in updates)
+                changed_columns = sql.SQL(", ").join(sql.Identifier(k) for k in updates)
+                changed_values = sql.SQL(", ").join(sql.Placeholder() for _ in updates)
+                self.conn.execute(
+                    sql.SQL("UPDATE public.{} SET {} WHERE record_id=%s AND ({}) IS DISTINCT FROM ({})").format(
+                        sql.Identifier(table), assignments, changed_columns, changed_values
+                    ), (*updates.values(), found[0], *updates.values()),
+                )
         else:
             columns = list(payload)
             self.conn.execute(

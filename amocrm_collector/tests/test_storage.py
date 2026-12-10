@@ -173,14 +173,11 @@ class StorageTests(unittest.TestCase):
         store = object.__new__(AmoCRMMapperStore)
         store.conn = Mock()
         store.identity_registry = {2: {22}}
+        store.identity_registry_fields = {(2, "22"): 22}
         store.section_policy = {2: "A1"}
-        field = Mock()
-        field.fetchone.return_value = (22,)
-        existing = Mock()
-        existing.fetchone.return_value = None
         inserted = Mock()
         inserted.fetchone.return_value = (90001,)
-        store.conn.execute.side_effect = [field, existing, inserted]
+        store.conn.execute.side_effect = [inserted]
 
         record_id = store._ensure_source_record(
             2, "leads", "501", None, {"id": 501, "created_at": 1793476800}, 22
@@ -195,18 +192,45 @@ class StorageTests(unittest.TestCase):
         store = object.__new__(AmoCRMMapperStore)
         store.conn = Mock()
         store.identity_registry = {3: set()}
+        store.identity_registry_fields = {}
         store.section_policy = {3: "A1"}
-        existing = Mock()
-        existing.fetchone.return_value = None
         inserted = Mock()
         inserted.fetchone.return_value = (90002,)
-        store.conn.execute.side_effect = [existing, inserted]
+        store.conn.execute.side_effect = [inserted]
 
         record_id = store._ensure_source_record(3, "leads", "501", None, {"id": 501}, 22)
 
         self.assertEqual(record_id, 90002)
         _, params = store.conn.execute.call_args_list[-1].args
         self.assertEqual(params[1:5], ("leads", "leads:501", "derived", None))
+
+    def test_legacy_parent_upsert_returns_and_validates_owner(self):
+        store = object.__new__(AmoCRMMapperStore)
+        store.conn = Mock()
+        store.identity_registry_fields = {(2, "22"): 22}
+        store.section_policy = {2: "A1"}
+        response = Mock()
+        response.fetchone.return_value = (77, 2, "leads")
+        store.conn.execute.return_value = response
+
+        self.assertEqual(store._ensure_source_record(
+            2, "leads", "501", 77, {"id": 501}, 22
+        ), 77)
+        statement = str(store.conn.execute.call_args.args[0])
+        self.assertIn("RETURNING record_id,section_id,record_kind", statement)
+        self.assertIn("WHERE source_records.section_id=EXCLUDED.section_id", statement)
+
+    def test_legacy_parent_upsert_rejects_different_owner(self):
+        store = object.__new__(AmoCRMMapperStore)
+        store.conn = Mock()
+        store.identity_registry_fields = {(2, "22"): 22}
+        store.section_policy = {2: "A1"}
+        response = Mock()
+        response.fetchone.return_value = None
+        store.conn.execute.return_value = response
+
+        with self.assertRaisesRegex(RuntimeError, "Не удалось привязать amoCRM row"):
+            store._ensure_source_record(2, "leads", "501", 77, {"id": 501}, 22)
 
 
 if __name__ == "__main__":
