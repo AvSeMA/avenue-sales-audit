@@ -1,0 +1,381 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+from dotenv import load_dotenv
+
+from .api import AmoCRMClient
+from .date_scope import created_on_or_after, start_timestamp
+from .storage import PostgresStore
+
+OVERLAP_SECONDS = 300
+PHYSICAL_PIPELINE_ID = 379278
+RELATED_BATCH_SIZE = 100
+EVENTS_BATCH_SIZE = 10
+CONTACT_CHATS_BATCH_SIZE = 100
+
+
+def entity_id(row: dict[str, Any]) -> str | None:
+    value = row.get("id", row.get("talk_id", row.get("key")))
+    return str(value) if value is not None else None
+
+
+def _embedded_ids(lead: dict[str, Any], *names: str) -> set[str]:
+    embedded = lead.get("_embedded") or {}
+    result: set[str] = set()
+    for name in names:
+        values = embedded.get(name, []) or []
+        if isinstance(values, dict):
+            values = [values]
+        for item in values:
+            value = item.get("id") if isinstance(item, dict) else item
+            if value is not None:
+                result.add(str(value))
+    return result
+
+
+def lead_relations(leads: Iterable[dict[str, Any]]) -> dict[str, set[str]]:
+    """IDs of the target deals and entities directly associated with them."""
+    result = {"leads": set(), "contacts": set(), "companies": set(), "customers": set()}
+    for lead in leads:
+        lead_id = entity_id(lead)
+        if lead_id:
+            result["leads"].add(lead_id)
+        result["contacts"].update(_embedded_ids(lead, "contacts"))
+        result["companies"].update(_embedded_ids(lead, "companies", "company"))
+        result["customers"].update(_embedded_ids(lead, "customers"))
+        for field, target in (
+            ("contact_id", "contacts"),
+            ("company_id", "companies"),
+            ("customer_id", "customers"),
+        ):
+            value = lead.get(field)
+            if value is not None:
+                result[target].add(str(value))
+    return result
+
+
+def resources(page_size: int) -> list[tuple[str, str, str, int]]:
+    """Unscoped reference data and the intentionally complete contact list."""
+    return [
+        ("contacts", "api/v4/contacts", "contacts", min(page_size, 250)),
+        ("users", "api/v4/users", "users", min(page_size, 250)),
+        ("lead_custom_fields", "api/v4/leads/custom_fields", "custom_fields", min(page_size, 250)),
+        ("contact_custom_fields", "api/v4/contacts/custom_fields", "custom_fields", min(page_size, 250)),
+    ]
+
+
+async def collect_resource(
+    api: AmoCRMClient,
+    store: PostgresStore,
+    name: str,
+    path: str,
+    collection: str,
+    page_size: int,
+    *,
+    mode: str,
+    cutoff: int | None = None,
+) -> int:
+    state = store.get_state(name) if mode == "incremental" and name != "talks" else None
+    store.mark_started(name)
+    params: dict[str, Any] = {}
+    if mode == "incremental" and name != "talks":
+        if state and state[1] and state[0] is not None:
+            key = "created_at" if name == "events" else "updated_at"
+            params[f"filter[{key}][from]"] = max(0, state[0] - OVERLAP_SECONDS)
+    if cutoff is not None and name in {"contacts", "events"}:
+        # Ask from one second before the inclusive boundary; the local check
+        # below guarantees that records before the requested midnight are not saved.
+        params["filter[created_at][from]"] = max(0, cutoff - 1)
+    if name == "users":
+        params["with"] = "role,group"
+    elif name == "contacts":
+        # No pipeline filter.  Ask the API for linked deal IDs so fields 14/35
+        # can be populated without collecting those other deals into src_02.
+        params["with"] = "leads"
+    count = 0
+    async for rows in api.pages(path, collection, page_size=page_size, params=params):
+        if cutoff is not None and name in {"contacts", "events"}:
+            rows = [row for row in rows if created_on_or_after(row, cutoff)]
+        count += store.upsert_page(name, rows)
+    store.mark_complete(name)
+    return count
+
+
+async def collect_physical_leads(
+    api: AmoCRMClient, store: PostgresStore, cutoff: int | None = None
+) -> list[dict[str, Any]]:
+    """Always read the complete target pipeline so activity scopes are never incomplete."""
+    store.mark_started("leads")
+    leads: list[dict[str, Any]] = []
+    params = {
+        "filter[pipeline_id]": PHYSICAL_PIPELINE_ID,
+        "with": "contacts,loss_reason,source_id",
+    }
+    if cutoff is not None:
+        params["filter[created_at][from]"] = max(0, cutoff - 1)
+    async for rows in api.pages("api/v4/leads", "leads", page_size=250, params=params):
+        if cutoff is not None:
+            rows = [row for row in rows if created_on_or_after(row, cutoff)]
+        store.upsert_page("leads", rows)
+        leads.extend(rows)
+    store.mark_complete("leads")
+    return leads
+
+
+async def collect_filtered(
+    api: AmoCRMClient,
+    store: PostgresStore,
+    name: str,
+    queries: list[tuple[str, str, dict[str, Any], int]],
+    cutoff: int | None = None,
+) -> tuple[int, list[dict[str, Any]]]:
+    """Collect related rows with bounded parallel ID batches and deduplicate them."""
+    store.mark_started(name)
+    seen: dict[str, dict[str, Any]] = {}
+    parallelism = max(1, int(getattr(api, "max_concurrency", 1)))
+    for path, collection, params, chunk_size in queries:
+        # _ids and _contact_ids are local controls, never API query parameters.
+        # Keep the original query intact: mutating _contact_ids inside the loop
+        # used to make every batch after the first use the wrong filter.
+        ids = list(params.get("_ids", []))
+        base_params = {
+            key: value for key, value in params.items()
+            if key not in {"_ids", "_contact_ids"}
+        }
+        id_filter = "filter[contact_id][]" if params.get("_contact_ids") else "filter[entity_id][]"
+        batches = [ids[offset : offset + chunk_size] for offset in range(0, len(ids), chunk_size)]
+        for offset in range(0, len(batches), parallelism):
+            window = batches[offset : offset + parallelism]
+
+            async def fetch_batch(batch: list[str]) -> None:
+                query_params = dict(base_params)
+                query_params[id_filter] = batch
+                if cutoff is not None and collection == "events":
+                    query_params["filter[created_at][from]"] = max(0, cutoff - 1)
+                page_size = 100 if collection == "events" else 250
+                async for rows in api.pages(path, collection, page_size=page_size, params=query_params):
+                    if cutoff is not None:
+                        rows = [row for row in rows if created_on_or_after(row, cutoff)]
+                    for row in rows:
+                        key = entity_id(row)
+                        if key is not None:
+                            seen[key] = row
+
+            await asyncio.gather(*(fetch_batch(batch) for batch in window))
+            heartbeat = getattr(store, "heartbeat", None)
+            if callable(heartbeat):
+                heartbeat()
+    rows = list(seen.values())
+    count = store.upsert_page(name, rows)
+    store.mark_complete(name)
+    return count, rows
+
+
+def related_queries(
+    resource: str,
+    relations: dict[str, set[str]],
+    task_ids: set[str] | None = None,
+) -> list[tuple[str, str, dict[str, Any], int]]:
+    queries: list[tuple[str, str, dict[str, Any], int]] = []
+    if resource == "tasks":
+        for entity_type in ("leads", "contacts", "companies", "customers"):
+            ids = sorted(relations[entity_type])
+            if ids:
+                queries.append((
+                    "api/v4/tasks", "tasks",
+                    {"filter[entity_type]": entity_type, "_ids": ids},
+                    RELATED_BATCH_SIZE,
+                ))
+    elif resource == "events":
+        for entity_type, ids in (
+            ("lead", relations["leads"]),
+            ("contact", relations["contacts"]),
+            ("task", task_ids or set()),
+        ):
+            ordered = sorted(ids)
+            if ordered:
+                queries.append((
+                    "api/v4/events", "events",
+                    {"filter[entity]": entity_type, "_ids": ordered},
+                    EVENTS_BATCH_SIZE,
+                ))
+    elif resource.endswith("_notes"):
+        entity_type = resource.removesuffix("_notes")
+        ids = (task_ids or set()) if entity_type == "tasks" else relations[entity_type]
+        ordered = sorted(ids)
+        if ordered:
+            queries.append((
+                f"api/v4/{entity_type}/notes", "notes",
+                {"_ids": ordered},
+                RELATED_BATCH_SIZE,
+            ))
+    elif resource == "talks":
+        leads = sorted(relations["leads"])
+        contacts = sorted(relations["contacts"])
+        for ids, params in (
+            (leads, {"filter[entity_type]": "lead"}),
+            (contacts, {"_contact_ids": True}),
+        ):
+            if ids:
+                queries.append(("api/v4/talks", "talks", {**params, "_ids": ids}, RELATED_BATCH_SIZE))
+    return queries
+
+
+async def collect_pipeline_statuses(api: AmoCRMClient, store: PostgresStore) -> int:
+    count = 0
+    store.mark_started("pipelines")
+    store.mark_started("pipeline_statuses")
+    async for rows in api.pages("api/v4/leads/pipelines", "pipelines", page_size=250):
+        selected = [row for row in rows if str(row.get("id")) == str(PHYSICAL_PIPELINE_ID)]
+        count += store.upsert_page("pipelines", selected)
+        statuses = []
+        for pipeline in selected:
+            for status in (pipeline.get("_embedded", {}).get("statuses") or []):
+                status = dict(status)
+                status["pipeline_id"] = pipeline.get("id")
+                statuses.append(status)
+        count += store.upsert_page("pipeline_statuses", statuses)
+    store.mark_complete("pipeline_statuses")
+    store.mark_complete("pipelines")
+    return count
+
+
+async def collect_contact_chats(
+    api: AmoCRMClient, store: PostgresStore, contact_ids: set[str]
+) -> int:
+    """Collect exact chat-contact links only for contacts tied to target deals."""
+    saved = 0
+    ordered = sorted(contact_ids)
+    for offset in range(0, len(ordered), CONTACT_CHATS_BATCH_SIZE):
+        batch = ordered[offset : offset + CONTACT_CHATS_BATCH_SIZE]
+        async for rows in api.pages(
+            "api/v4/contacts/chats", "chats", page_size=250,
+            params={"contact_id": batch},
+        ):
+            saved += store.upsert_page("contact_chats", rows)
+        heartbeat = getattr(store, "heartbeat", None)
+        if callable(heartbeat):
+            heartbeat()
+    return saved
+
+
+async def collect_all(
+    api: AmoCRMClient, store: PostgresStore, mode: str, cutoff: int | None = None
+) -> dict[str, int]:
+    # Pipeline-specific leads are fetched first to establish the exact ID scope.
+    leads = await collect_physical_leads(api, store, cutoff)
+    relations = lead_relations(leads)
+
+    base_jobs = [
+        (name, collect_resource(api, store, name, path, collection, page_size, mode=mode, cutoff=cutoff))
+        for name, path, collection, page_size in resources(250)
+    ]
+    base_results = await asyncio.gather(*(job for _, job in base_jobs), return_exceptions=True)
+    failures = [
+        (name, result) for (name, _), result in zip(base_jobs, base_results)
+        if isinstance(result, BaseException)
+    ]
+    if failures:
+        raise RuntimeError("Сбор справочников завершился с ошибками: " + ", ".join(
+            f"{name}: {error}" for name, error in failures
+        ))
+    results: dict[str, int] = {"leads": len(leads)}
+    results.update({name: int(result) for (name, _), result in zip(base_jobs, base_results)})
+
+    # Load small lookup tables before histories so dual-column references can
+    # receive an exact display label from the approved typed source tables.
+    results["pipelines_and_statuses"] = await collect_pipeline_statuses(api, store)
+    event_types = await api.small_result("api/v4/events/types", "events_types")
+    results["event_types"] = store.upsert_page("event_types", event_types)
+    store.mark_complete("event_types")
+    task_types = await api.small_result("api/v4/account", "task_types", {"with": "task_types"})
+    results["task_types"] = store.upsert_page("task_types", task_types)
+    store.mark_complete("task_types")
+
+    task_count, tasks = await collect_filtered(api, store, "tasks", related_queries("tasks", relations), cutoff)
+    results["tasks"] = task_count
+    task_ids = {value for task in tasks if (value := entity_id(task)) is not None}
+    results["contact_chats"] = await collect_contact_chats(api, store, relations["contacts"])
+
+    for resource in ("events", "leads_notes", "contacts_notes", "companies_notes",
+                     "customers_notes", "talks"):
+        count, _ = await collect_filtered(
+            api, store, resource, related_queries(resource, relations, task_ids), cutoff
+        )
+        results[resource] = count
+
+    return results
+
+
+async def run(mode: str, env: dict[str, str] | None = None) -> dict[str, int]:
+    env = env or os.environ
+    base_url = env.get("AMOCRM_BASE_URL", "").strip()
+    token = env.get("AMOCRM_ACCESS_TOKEN", "").strip()
+    db_url = env.get("DATABASE_URL", "").strip()
+    if not base_url or not token or not db_url:
+        raise ValueError("Заполните AMOCRM_BASE_URL, AMOCRM_ACCESS_TOKEN и DATABASE_URL в .env")
+    start_date = env.get("AMOCRM_START_DATE", "").strip()
+    cutoff = start_timestamp(start_date) if start_date else None
+    schema = env.get("DB_SCHEMA", "public").strip()
+    if schema != "public":
+        raise ValueError("DB_SCHEMA должен быть public: сборщик не создаёт пользовательские схемы")
+    if mode == "incremental":
+        raise ValueError("Для incremental-сборки нужен утверждённый checkpoint; сейчас разрешён полный сбор")
+    store = PostgresStore(db_url, schema)
+    api = AmoCRMClient(
+        base_url,
+        token,
+        requests_per_second=float(env.get("AMOCRM_REQUESTS_PER_SECOND", "6")),
+        max_concurrency=int(env.get("AMOCRM_MAX_CONCURRENCY", "6")),
+        timeout=float(env.get("HTTP_TIMEOUT_SECONDS", "60")),
+    )
+    try:
+        store.install_schema()
+        run_id = store.start_run(mode)
+        effective_mode = mode
+        if mode == "auto":
+            probe = store.get_state("contacts")
+            effective_mode = "incremental" if probe and probe[1] else "full"
+        try:
+            results = await collect_all(api, store, effective_mode, cutoff)
+        except Exception as exc:
+            store.finish_run(run_id, "failed", 0, {"error": str(exc)})
+            raise
+        total = sum(results.values())
+        store.finish_run(run_id, "succeeded", total, {
+            "resources": results,
+            "effective_mode": effective_mode,
+            "start_date": start_date or None,
+            "cutoff_timestamp": cutoff,
+            "timezone": "Europe/Samara" if cutoff is not None else None,
+        })
+        return results
+    finally:
+        await api.close()
+        store.close()
+
+
+def main() -> None:
+    load_dotenv(Path(__file__).parent / ".env")
+    parser = argparse.ArgumentParser(description="Сбор исходных данных amoCRM API v4 в PostgreSQL")
+    parser.add_argument("--mode", choices=("auto", "full", "incremental"), default="auto")
+    parser.add_argument("--start-date", help="Не загружать исходные записи до даты YYYY-MM-DD (Europe/Samara)")
+    args = parser.parse_args()
+    try:
+        if args.start_date:
+            os.environ["AMOCRM_START_DATE"] = args.start_date
+        result = asyncio.run(run(args.mode))
+    except Exception as exc:
+        print(f"ОШИБКА: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+    print("Загрузка завершена. Записано строк по сущностям:")
+    for key, value in sorted(result.items()):
+        print(f"  {key}: {value}")
+    print(f"Всего строк: {sum(result.values())}")

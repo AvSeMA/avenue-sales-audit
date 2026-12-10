@@ -1,0 +1,172 @@
+import unittest
+from unittest.mock import Mock
+
+from amocrm_collector.storage import PostgresStore
+from amocrm_collector.mapper_storage import (
+    ALLOWED_SECTION_IDS,
+    ALLOWED_TABLE,
+    _FIELDS,
+    _chat_message_values,
+    _doc_values,
+    _stable_record_id,
+)
+from amocrm_collector.mapper import map_record
+
+
+class StorageTests(unittest.TestCase):
+    def test_storage_delegates_pages_to_documented_mapper(self):
+        store = object.__new__(PostgresStore)
+        store.store = Mock()
+        store.store.upsert_page.return_value = 1
+        rows = [{"id": 7, "name": "Тест"}]
+
+        self.assertEqual(store.upsert_page("contacts", rows), 1)
+        store.store.upsert_page.assert_called_once_with("contacts", rows)
+
+    def test_lifecycle_does_not_create_or_write_a_run_ledger(self):
+        store = object.__new__(PostgresStore)
+        store.conn = Mock()
+        store.start_run("full")
+        store.mark_started("contacts")
+        store.mark_complete("contacts")
+        store.finish_run(0, "succeeded", 1, {})
+
+        store.conn.execute.assert_not_called()
+        self.assertIsNone(store.get_state("contacts"))
+
+    def test_only_documented_amo_sections_and_target_table_names_are_allowed(self):
+        self.assertEqual(ALLOWED_SECTION_IDS, frozenset(range(1, 15)))
+        self.assertTrue(ALLOWED_TABLE.fullmatch("src_01_amocrm_1_kontakty_vsya_klientskaya_baza"))
+        self.assertFalse(ALLOWED_TABLE.fullmatch("mapped_records"))
+        self.assertFalse(ALLOWED_TABLE.fullmatch("src_17_radist_data"))
+
+    def test_contact_maps_to_section_one_fields(self):
+        mapped = map_record("contacts", {
+            "id": 123, "first_name": "Анна", "last_name": "Иванова", "name": "Анна Иванова",
+            "responsible_user_id": 9, "created_at": 1793476800,
+            "custom_fields_values": [{"field_id": 7, "field_code": "PHONE", "values": [{"value": "+7999"}]}],
+        }).records[0]
+        values = _doc_values(mapped, 1)
+
+        self.assertEqual(values[1], "123")
+        self.assertEqual(values[2], "Анна")
+        self.assertEqual(values[3], "Иванова")
+        self.assertEqual(values[4], "Анна Иванова")
+        self.assertEqual(values[8], "9")
+        self.assertEqual(values[5][0]["field_code"], "PHONE")
+
+    def test_deal_and_custom_fields_map_to_sections_two_and_three(self):
+        raw = {
+            "id": 500, "name": "Уборка", "price": 12500, "pipeline_id": 379278,
+            "status_id": 10,
+            "custom_fields_values": [{"field_id": 1596476, "field_name": "Площадь помещения", "values": [{"value": "450"}]}],
+        }
+        mapped = map_record("leads", raw).records[0]
+        deal = _doc_values(mapped, 2)
+        custom = {number: value for number, value in _doc_values(mapped, 3).items() if 43 <= number <= 82}
+
+        self.assertEqual(deal[22], "500")
+        self.assertEqual(deal[24], 12500)
+        self.assertEqual(deal[25], "379278")
+        self.assertEqual(custom[47], "450")
+
+    def test_custom_field_number_uses_documented_amo_id_not_name_or_array_order(self):
+        raw = {
+            "id": 501, "name": "Уборка",
+            "custom_fields_values": [
+                {"field_id": 999999, "field_name": "Площадь помещения", "values": [{"value": "wrong"}]},
+                {"field_id": 1596476, "field_name": "Переименовано в amoCRM", "values": [{"value": "450"}]},
+            ],
+        }
+        custom = _doc_values(map_record("leads", raw).records[0], 3)
+        self.assertNotIn(43, custom)
+        self.assertEqual(custom[47], "450")
+
+    def test_event_maps_only_to_its_matching_document_section(self):
+        raw = {"id": 91, "type": "lead_status_changed", "entity_type": "lead",
+               "entity_id": 500, "created_by": 8, "created_at": 1793476800}
+        mapped = map_record("events", raw).records[0]
+        values = _doc_values(mapped, 4)
+
+        self.assertEqual(values[83], "91")
+        self.assertEqual(values[84], "500")
+        self.assertEqual(values[86], "8")
+        self.assertEqual(_stable_record_id(4, "events", "91"), 91)
+
+    def test_mapper_covers_documented_amo_fields_1_to_260(self):
+        mapped_numbers = {number for fields in _FIELDS.values() for number in fields.values()}
+        mapped_numbers.update(range(43, 83))
+        expected = set(range(1, 261))
+        self.assertTrue(expected.issubset(mapped_numbers), sorted(expected - mapped_numbers))
+
+    def test_history_maps_before_after_reference_ids_and_event_flags(self):
+        raw = {
+            "id": "evt-2", "type": "lead_status_changed", "entity_type": "lead",
+            "entity_id": 700, "created_by": 9, "created_at": 1793476800,
+            "value_before": [
+                {"lead_status": {"id": 10, "pipeline_id": 1}},
+                {"responsible_user": {"id": 8}}, {"price": 100}, {"name": "До"},
+                {"custom_field_value": {"field_id": 51, "enum_id": 3, "text": "Старое"}},
+            ],
+            "value_after": [
+                {"lead_status": {"id": 20, "pipeline_id": 2}},
+                {"responsible_user": {"id": 7}}, {"price": 250}, {"name": "После"},
+                {"custom_field_value": {"field_id": 51, "enum_id": 4, "text": "Новое"}},
+            ],
+        }
+        mapped = map_record("events", raw).records[0]
+        values = _doc_values(mapped, 4)
+
+        self.assertEqual(values[87], {"reference_id": 10})
+        self.assertEqual(values[88], {"reference_id": 20})
+        self.assertEqual(values[89], {"reference_id": 8})
+        self.assertEqual(values[90], {"reference_id": 7})
+        self.assertEqual(values[91], 100)
+        self.assertEqual(values[92], 250)
+        self.assertEqual(values[93], "До")
+        self.assertEqual(values[94], "После")
+        self.assertEqual(values[95], 51)
+        self.assertEqual(values[96], {"display_name": "Старое", "reference_id": 3})
+        self.assertEqual(values[97], {"display_name": "Новое", "reference_id": 4})
+        self.assertEqual(values[98], {"reference_id": 1})
+        self.assertEqual(values[99], {"reference_id": 2})
+
+    def test_contact_and_task_history_map_documented_event_values(self):
+        contact_raw = {
+            "id": 4, "type": "entity_tag_added", "entity_type": "contact",
+            "entity_id": 44, "created_at": 1793476800, "created_by": 2,
+            "value_after": [{"tag": {"name": "VIP"}}],
+        }
+        contact = _doc_values(map_record("events", contact_raw).records[0], 5)
+        self.assertEqual(contact[123], {"display_name": "VIP"})
+
+        task_raw = {
+            "id": 5, "type": "task_deadline_changed", "entity_type": "task",
+            "entity_id": 55, "created_at": 1793476800, "created_by": 2,
+            "value_before": [{"task_deadline": {"timestamp": 1793476800}}],
+            "value_after": [{"task_deadline": {"timestamp": 1793563200}}],
+        }
+        task = _doc_values(map_record("events", task_raw).records[0], 9)
+        self.assertEqual(task[189], 1793476800)
+        self.assertEqual(task[190], 1793563200)
+
+    def test_chat_event_maps_message_to_section_10_without_inventing_chat_or_talk_ids(self):
+        event = {
+            "id": "event-10", "type": "incoming_chat_message", "entity_type": "lead",
+            "entity_id": 500, "created_at": 1793476800,
+            "value_after": [{"message": {"id": "message-uuid", "author_id": 9}}],
+        }
+        external_id, values = _chat_message_values(event)
+        self.assertEqual(external_id, "message-uuid")
+        self.assertEqual(values[213], "message-uuid")
+        self.assertEqual(values[214], "event-10")
+        self.assertEqual(values[216].isoformat(), "2026-10-31T20:00:00+00:00")
+        self.assertEqual(values[217], 9)
+        self.assertEqual(values[218], "incoming")
+        self.assertEqual(values[204], 500)
+        self.assertNotIn(201, values)
+        self.assertNotIn(202, values)
+
+
+if __name__ == "__main__":
+    unittest.main()
