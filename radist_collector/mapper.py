@@ -136,7 +136,7 @@ def map_radist_message_to_fields(message: Mapping[str, Any]) -> dict[str, dict[s
         message,
         _MESSAGE_FIELDS,
         identifiers=frozenset({
-            "messenger_message_id", "amocrm_message_id", "radist_chat_id",
+            "radist_message_id", "messenger_message_id", "amocrm_message_id", "radist_chat_id",
             "messenger_chat_id", "radist_channel_id", "reply_to_message_id",
         }),
         booleans=frozenset({"has_image", "has_document", "has_video", "has_voice"}),
