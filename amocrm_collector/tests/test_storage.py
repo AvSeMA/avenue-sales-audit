@@ -3,6 +3,7 @@ from unittest.mock import Mock
 
 from amocrm_collector.storage import PostgresStore
 from amocrm_collector.mapper_storage import (
+    AmoCRMMapperStore,
     ALLOWED_SECTION_IDS,
     ALLOWED_TABLE,
     _FIELDS,
@@ -166,6 +167,45 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(values[204], 500)
         self.assertNotIn(201, values)
         self.assertNotIn(202, values)
+
+    def test_mapper_creates_documented_source_record_parent_for_source_identity(self):
+        store = object.__new__(AmoCRMMapperStore)
+        store.conn = Mock()
+        store.identity_registry = {2: {22}}
+        store.section_policy = {2: "A1"}
+        field = Mock()
+        field.fetchone.return_value = (22,)
+        existing = Mock()
+        existing.fetchone.return_value = None
+        inserted = Mock()
+        inserted.fetchone.return_value = (90001,)
+        store.conn.execute.side_effect = [field, existing, inserted]
+
+        record_id = store._ensure_source_record(
+            2, "leads", "501", None, {"id": 501, "created_at": 1793476800}, 22
+        )
+
+        self.assertEqual(record_id, 90001)
+        insert_sql, insert_params = store.conn.execute.call_args_list[-1].args
+        self.assertIn("INSERT INTO public.source_records", str(insert_sql))
+        self.assertEqual(insert_params[0:8], (2, "leads", "501", "source", "501", 22, "A1", '{"id":501,"created_at":1793476800}'))
+
+    def test_mapper_marks_custom_field_projection_as_derived_record(self):
+        store = object.__new__(AmoCRMMapperStore)
+        store.conn = Mock()
+        store.identity_registry = {3: set()}
+        store.section_policy = {3: "A1"}
+        existing = Mock()
+        existing.fetchone.return_value = None
+        inserted = Mock()
+        inserted.fetchone.return_value = (90002,)
+        store.conn.execute.side_effect = [existing, inserted]
+
+        record_id = store._ensure_source_record(3, "leads", "501", None, {"id": 501}, 22)
+
+        self.assertEqual(record_id, 90002)
+        _, params = store.conn.execute.call_args_list[-1].args
+        self.assertEqual(params[1:5], ("leads", "leads:501", "derived", None))
 
 
 if __name__ == "__main__":

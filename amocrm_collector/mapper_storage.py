@@ -1,8 +1,8 @@
-"""Write mapped amoCRM values only to the approved typed ``public.src_*`` tables.
+"""Map amoCRM into existing source_records and approved typed public.src_* tables.
 
-No schema, tables, staging area, or mapper bookkeeping tables are created.  The
-physical table/column mapping is read from the database field registry; only
-amoCRM source sections 1–14 are eligible for writes.
+The existing source_records table is the parent identity/raw-history store required
+by the database's snapshot triggers. Typed field values go only to the approved
+amoCRM src_01–src_14 tables. This module performs no DDL and creates no tables.
 """
 from __future__ import annotations
 
@@ -245,6 +245,18 @@ def _custom_field_value(field: Mapping[str, Any]) -> Any:
 def _raw_for(record: MappedRecord) -> dict[str, Any]:
     value = record.fields.get("raw")
     return value if isinstance(value, dict) else {}
+
+
+def _source_timestamp(value: Any) -> datetime | None:
+    if value is None or value == "":
+        return None
+    try:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return datetime.fromtimestamp(value, tz=timezone.utc)
+        parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def _event_side(raw: Mapping[str, Any], side: str) -> dict[str, Any]:
@@ -586,6 +598,8 @@ class AmoCRMMapperStore:
         self.table_types: dict[tuple[str, str], str] = {}
         self.section_tables: dict[int, str] = {}
         self.identity: dict[int, str] = {}
+        self.identity_registry: dict[int, set[int]] = {}
+        self.section_policy: dict[int, str] = {}
         self.label_cache: dict[tuple[int, int, str], str | None] = {}
         self._load_registry()
 
@@ -599,7 +613,7 @@ class AmoCRMMapperStore:
     def _load_registry(self) -> None:
         rows = self.conn.execute("""
             SELECT fs.section_id, fr.source_field_number, fr.storage_table,
-                   fr.physical_columns
+                   fr.physical_columns, fr.update_policy
             FROM public.field_sections fs
             JOIN public.field_registry fr USING (section_id)
             WHERE fs.source_name = 'amoCRM' AND fs.section_id BETWEEN 1 AND 14
@@ -607,7 +621,7 @@ class AmoCRMMapperStore:
         if not rows:
             raise RuntimeError("В public.field_registry нет утверждённой карты полей amoCRM")
         tables = set()
-        for section_id, field_number, table_name, physical_columns in rows:
+        for section_id, field_number, table_name, physical_columns, update_policy in rows:
             table_name = str(table_name)
             if int(section_id) not in ALLOWED_SECTION_IDS or not ALLOWED_TABLE.fullmatch(table_name):
                 raise RuntimeError(f"Запрещённая цель маппера: section={section_id}, table={table_name}")
@@ -617,6 +631,11 @@ class AmoCRMMapperStore:
                 raise RuntimeError(f"Раздел amoCRM {section_id} распределён по нескольким таблицам")
             self.section_tables[int(section_id)] = table_name
             self.metadata[(int(section_id), int(field_number))] = dict(physical_columns or {})
+            policy = str(update_policy or "A1").split(":", 1)[0].strip()
+            old_policy = self.section_policy.get(int(section_id))
+            if old_policy is not None and old_policy != policy:
+                raise RuntimeError(f"В field_registry разные update_policy для раздела {section_id}")
+            self.section_policy[int(section_id)] = policy
         existing = {row[0] for row in self.conn.execute("""
             SELECT table_name FROM information_schema.tables
             WHERE table_schema='public' AND table_name = ANY(%s)
@@ -633,6 +652,27 @@ class AmoCRMMapperStore:
         self.identity = {}
         for section_id, field_number in _SECTION_IDENTITY_FIELD.items():
             self.identity[section_id] = str(field_number)
+        identity_rows = self.conn.execute("""
+            SELECT rif.section_id, rif.registry_id
+            FROM public.record_identity_fields rif
+            JOIN public.field_sections fs USING (section_id)
+            WHERE fs.source_name='amoCRM' AND fs.section_id BETWEEN 1 AND 14
+        """).fetchall()
+        for section_id, registry_id in identity_rows:
+            self.identity_registry.setdefault(int(section_id), set()).add(int(registry_id))
+
+        # Preserve the already populated typed sections while adopting their
+        # pre-existing record IDs into source_records. Advance its existing
+        # sequence first so newly allocated IDs cannot collide with those rows.
+        from psycopg import sql
+        maxima = [sql.SQL("COALESCE((SELECT MAX(record_id) FROM public.{}),0)").format(sql.Identifier(t))
+                  for t in sorted(tables)]
+        maxima.append(sql.SQL("COALESCE((SELECT MAX(record_id) FROM public.source_records),0)"))
+        self.conn.execute(
+            sql.SQL("SELECT setval(pg_get_serial_sequence('public.source_records','record_id'), GREATEST({}), true)")
+                .format(sql.SQL(",").join(maxima))
+        )
+        self.conn.commit()
 
     def _coerce(self, table: str, column: str, value: Any) -> Any:
         if value is None:
@@ -705,8 +745,95 @@ class AmoCRMMapperStore:
         self.label_cache[key] = label
         return label
 
+    def _ensure_source_record(self, section_id: int, entity_type: str, external_id: str,
+                              existing_record_id: int | None, raw: Mapping[str, Any],
+                              identity_number: int) -> int:
+        """Resolve the documented parent record for a typed projection row."""
+        key = str(external_id)
+        identity_registry = None
+        if section_id not in {3, 13} and (
+            identity_number in _FIELDS.get(entity_type, {}).values()
+            or identity_number in self.identity_registry.get(section_id, set())
+        ):
+            row = self.conn.execute("""
+                SELECT registry_id FROM public.field_registry
+                WHERE section_id=%s AND source_field_number=%s LIMIT 1
+            """, (section_id, str(identity_number))).fetchone()
+            if row and int(row[0]) in self.identity_registry.get(section_id, set()):
+                identity_registry = int(row[0])
+
+        # Custom-field projections and enum variants are derived from a source
+        # object, not independent API identities in the approved schema.
+        is_source = identity_registry is not None and section_id not in {3, 13}
+        identity_origin = "source" if is_source else "derived"
+        external_record_id = key if is_source else None
+        key_registry_id = identity_registry if is_source else None
+        record_key = key if is_source else f"{entity_type}:{key}"
+        policy = self.section_policy.get(section_id, "A1")
+        existing = self.conn.execute("""
+            SELECT record_id FROM public.source_records
+            WHERE section_id=%s AND record_kind=%s AND record_key=%s AND analysis_run_id IS NULL
+            LIMIT 1
+        """, (section_id, entity_type, record_key)).fetchone()
+        if existing:
+            if policy != "A2":
+                raw_json = json.dumps(dict(raw), ensure_ascii=False, separators=(",", ":"))
+                self.conn.execute("""
+                    UPDATE public.source_records
+                    SET raw_payload=%s::jsonb, source_created_at=COALESCE(source_created_at,%s),
+                        source_updated_at=%s, ingested_at=now()
+                    WHERE record_id=%s
+                      AND (raw_payload IS DISTINCT FROM %s::jsonb
+                           OR source_updated_at IS DISTINCT FROM %s)
+                """, (raw_json, _source_timestamp(raw.get("created_at")),
+                      _source_timestamp(raw.get("updated_at")), int(existing[0]), raw_json,
+                      _source_timestamp(raw.get("updated_at"))))
+            return int(existing[0])
+
+        # For legacy typed rows the prior raw payload is unknown. Store an empty
+        # historical payload, then let the incoming typed update be versioned by
+        # the existing database trigger. Fresh records keep the full API object.
+        raw_json = ("{}" if existing_record_id is not None else
+                    json.dumps(dict(raw), ensure_ascii=False, separators=(",", ":")))
+        created_at = _source_timestamp(raw.get("created_at"))
+        updated_at = _source_timestamp(raw.get("updated_at"))
+        if existing_record_id is not None:
+            occupied = self.conn.execute(
+                "SELECT section_id FROM public.source_records WHERE record_id=%s", (existing_record_id,)
+            ).fetchone()
+            if occupied:
+                raise RuntimeError(
+                    f"Legacy amoCRM row record_id={existing_record_id} is already owned by source section {occupied[0]}"
+                )
+            row = self.conn.execute("""
+                INSERT INTO public.source_records
+                    (record_id,section_id,record_kind,record_key,identity_origin,
+                     external_record_id,key_registry_id,update_policy,raw_payload,
+                     source_created_at,source_updated_at,timezone_resolution)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
+                RETURNING record_id
+            """, (existing_record_id, section_id, entity_type, record_key, identity_origin,
+                  external_record_id, key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+            return int(row[0])
+
+        row = self.conn.execute("""
+            INSERT INTO public.source_records
+                (section_id,record_kind,record_key,identity_origin,external_record_id,
+                 key_registry_id,update_policy,raw_payload,source_created_at,source_updated_at,
+                 timezone_resolution)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
+            ON CONFLICT (section_id,record_kind,record_key) WHERE analysis_run_id IS NULL
+            DO UPDATE SET raw_payload=EXCLUDED.raw_payload,
+                          source_updated_at=EXCLUDED.source_updated_at, ingested_at=now()
+            WHERE source_records.raw_payload IS DISTINCT FROM EXCLUDED.raw_payload
+               OR source_records.source_updated_at IS DISTINCT FROM EXCLUDED.source_updated_at
+            RETURNING record_id
+        """, (section_id, entity_type, record_key, identity_origin, external_record_id,
+              key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+        return int(row[0])
+
     def _upsert(self, section_id: int, entity_type: str, external_id: str,
-                values: dict[int, Any]) -> None:
+                values: dict[int, Any], raw: Mapping[str, Any] | None = None) -> None:
         from psycopg import sql
         table = self._table_for_section(section_id)
         identity_number = _SECTION_IDENTITY_FIELD[section_id]
@@ -764,7 +891,10 @@ class AmoCRMMapperStore:
                         role_value = str(value).strip().casefold()
                     payload[column] = self._coerce(table, column, role_value)
         payload["section_id"] = section_id
-        payload["record_id"] = _stable_record_id(section_id, entity_type, external_id)
+        if identity_column == "record_id":
+            # These sections are projections without a dedicated API identity
+            # column; keep the prior deterministic key for legacy row lookup.
+            payload["record_id"] = _stable_record_id(section_id, entity_type, external_id)
         if identity_column != "record_id":
             payload.setdefault(identity_column, external_id)
         identity_value = payload[identity_column]
@@ -773,7 +903,19 @@ class AmoCRMMapperStore:
                 sql.Identifier(table), sql.Identifier(identity_column)
             ), (identity_value,),
         ).fetchone()
+        source_record_id = self._ensure_source_record(
+            section_id, entity_type, external_id,
+            int(found[0]) if found else None,
+            raw if isinstance(raw, Mapping) else {}, identity_number,
+        )
+        if found and source_record_id != int(found[0]):
+            raise RuntimeError(
+                f"amoCRM src row record_id={found[0]} disagrees with canonical source_records ID={source_record_id}"
+            )
+        payload["record_id"] = source_record_id
         if found:
+            if self.section_policy.get(section_id) == "A2":
+                return
             updates = {k: v for k, v in payload.items() if k not in {"record_id", "section_id"}}
             assignments = sql.SQL(", ").join(sql.SQL("{}=%s").format(sql.Identifier(k)) for k in updates)
             self.conn.execute(
@@ -836,10 +978,10 @@ class AmoCRMMapperStore:
                                 link_id = raw_contact.get("id")
                             if link_id is not None:
                                 chat_values[222] = link_id
-                            self._upsert(10, "contact_chats", str(chat_id), chat_values)
+                            self._upsert(10, "contact_chats", str(chat_id), chat_values, raw_contact)
                             saved += 1
                         continue
-                    self._upsert(section_id, logical_entity, record.external_id, values)
+                    self._upsert(section_id, logical_entity, record.external_id, values, _raw_for(record))
                     saved += 1
                     if logical_entity in {"lead_custom_fields", "contact_custom_fields"}:
                         raw_field = _raw_for(record)
@@ -858,7 +1000,7 @@ class AmoCRMMapperStore:
                             enum_values[249] = enum_id
                             enum_values[250] = enum_name
                             enum_external_id = f"{record.external_id}:{enum_id}"
-                            self._upsert(13, "custom_field_enums", enum_external_id, enum_values)
+                            self._upsert(13, "custom_field_enums", enum_external_id, enum_values, enum)
                             saved += 1
                     if source_type == "leads":
                         embedded = _raw_for(record).get("_embedded") or {}
@@ -868,7 +1010,7 @@ class AmoCRMMapperStore:
                                 continue
                             reason_id = str(reason["id"])
                             self._upsert(12, "loss_reasons", reason_id,
-                                         {239: reason_id, 240: reason.get("name")})
+                            {239: reason_id, 240: reason.get("name")}, reason)
                 if source_type == "leads":
                     # Deal custom fields are one row per deal in section 3.
                     mapped = map_record(source_type, raw)
@@ -877,7 +1019,7 @@ class AmoCRMMapperStore:
                     custom_values = {number: value for number, value in custom_values.items()
                                      if 43 <= number <= 82}
                     if custom_values:
-                        self._upsert(3, "leads", lead.external_id, custom_values)
+                        self._upsert(3, "leads", lead.external_id, custom_values, _raw_for(lead))
                         saved += 1
                 if source_type == "events":
                     for raw_event in rows:
@@ -885,7 +1027,7 @@ class AmoCRMMapperStore:
                         if message is None:
                             continue
                         message_id, message_values = message
-                        self._upsert(10, "talk_messages", message_id, message_values)
+                        self._upsert(10, "talk_messages", message_id, message_values, raw_event)
                         saved += 1
             self.conn.commit()
         except Exception as exc:
