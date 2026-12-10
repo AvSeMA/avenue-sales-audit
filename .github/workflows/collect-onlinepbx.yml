@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 240
     env:
       ONLINEPBX_DOMAIN: ${{ secrets.ONLINEPBX_DOMAIN }}
-      ONLINEPBX_API_KEY: ${{ secrets.ONLINEPBX_API_KEY }}
+      ONLINEPBX_API_KEY: ${{ secrets.ONLINEPBX_KEY }}
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       ONLINEPBX_START_DATE: '2026-11-01'
       ONLINEPBX_RESUME_FROM_UTC: ${{ inputs.resume_from_utc }}
