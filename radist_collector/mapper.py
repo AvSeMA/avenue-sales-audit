@@ -1,189 +1,272 @@
+"""Map collected RADIST messages to the project's typed source sections.
+
+Only source fields in the RADIST field map are written. amoCRM joins and
+calculated flags remain NULL until their own processing stages run.
+"""
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from datetime import date, datetime, timezone
+import argparse
+import json
+import os
+from datetime import date, datetime, time, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+from psycopg import sql
+from psycopg.types.json import Jsonb
+
+SAMARA = ZoneInfo("Europe/Samara")
+TABLES = {
+    "messages": "src_17_radist_1_dannye_soobshcheniya_radist",
+    "clients": "src_18_radist_2_dannye_klienta",
+    "authors": "src_19_radist_3_dannye_menedzhera",
+}
 
 
-# Source field numbers and logical field_registry slots from the RADIST
-# section of the unified data list / technical specification.
-# Each group is kept separate because messages, clients, and authors have
-# different identities and belong to related entities, not one wide row.
-_MESSAGE_FIELDS: tuple[tuple[str, str, str], ...] = (
-    ("1", "value", "radist_message_id"),
-    ("2", "value", "messenger_message_id"),
-    ("3", "value", "amocrm_message_id"),
-    ("4", "value", "radist_chat_id"),
-    ("5", "value", "messenger_chat_id"),
-    ("6", "value", "radist_channel_id"),
-    ("7", "value", "channel_name"),
-    ("8", "value", "messenger"),
-    ("10", "value", "sent_time"),
-    ("11", "value", "direction"),
-    ("12", "value", "text"),
-    ("13", "value", "message_type"),
-    ("16", "value", "reply_to_message_id"),
-    ("17", "value", "has_image"),
-    ("18", "value", "has_document"),
-    ("19", "value", "has_video"),
-    ("20", "value", "has_voice"),
-    ("21", "value", "attachment_name"),
-    ("22", "value", "attachment_size"),
-    ("23", "value", "attachment_caption"),
-    ("24", "value", "attachment_url"),
-    ("25", "value", "send_error"),
-)
-
-_CLIENT_FIELDS: tuple[tuple[str, str, str], ...] = (
-    ("29", "value", "name"),
-    ("30", "value", "phone"),
-    ("31", "value", "chat_phone"),
-    ("32", "value", "telegram_user_id"),
-    ("33", "value", "telegram_username"),
-    ("34", "value", "max_user_id"),
-    ("35", "value", "profile_url"),
-)
-
-_AUTHOR_FIELDS: tuple[tuple[str, str, str], ...] = (
-    ("48", "value", "external_author_id"),
-    ("49", "value", "name"),
-    ("50", "value", "user_id"),
-)
+def _text(value: Any) -> str | None:
+    return None if value is None else str(value)
 
 
-def _require_mapping(record: Mapping[str, Any], label: str) -> None:
-    if not isinstance(record, Mapping):
-        raise TypeError(f"Radist {label} must be a mapping")
-
-
-def _external_id(value: Any, label: str, *, required: bool = False) -> str | None:
-    if value is None:
-        if required:
-            raise ValueError(f"Radist {label} is required")
+def _dt(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
         return None
-    if isinstance(value, bool) or not isinstance(value, (str, int)):
-        raise TypeError(f"Radist {label} must be a text or integer ID")
-    text = str(value)
-    if required and not text.strip():
-        raise ValueError(f"Radist {label} is required")
-    # Keep the source's text as-is; do not strip, parse, or numerically
-    # transform external IDs.
-    return text
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
 
 
-def _text(value: Any, label: str, *, allow_integer: bool = False) -> str | None:
+def _date(value: datetime | None) -> date | None:
+    return value.astimezone(SAMARA).date() if value else None
+
+
+def _display(value: Any) -> str | None:
     if value is None:
         return None
-    if isinstance(value, str):
-        return value
-    if allow_integer and isinstance(value, int) and not isinstance(value, bool):
-        return str(value)
-    raise TypeError(f"Radist {label} must be text or None")
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return str(value)
 
 
-def _boolean(value: Any, label: str) -> bool | None:
-    if value is None or isinstance(value, bool):
-        return value
-    raise TypeError(f"Radist {label} must be true, false, or None")
+def map_message(mapped: dict[str, Any]) -> dict[str, Any]:
+    sent = _dt(mapped.get("sent_at"))
+    delivered = _dt(mapped.get("delivered_at"))
+    read = _dt(mapped.get("read_at"))
+    # Field names are read from field_registry's physical_columns in production.
+    return {
+        "f_001_id_soobshcheniya_radist": _text(mapped.get("radist_message_id")),
+        "f_002_id_soobshcheniya_v_messendzhere": _text(mapped.get("messenger_message_id")),
+        "f_003_id_soobshcheniya_amocrm": _text(mapped.get("amocrm_message_id")),
+        "f_004_id_chata_radist": _text(mapped.get("radist_chat_id")),
+        "f_005_id_chata_v_messendzhere": _text(mapped.get("messenger_chat_id")),
+        "f_006_id_kanala_radist": _text(mapped.get("radist_connection_id")),
+        "f_007_nazvanie_kanala": _display(mapped.get("connection_name")),
+        "f_007_nazvanie_kanala_id": None,
+        "f_008_messendzher_max_telegram": _display(mapped.get("messenger_type")),
+        "f_008_messendzher_max_telegram_id": None,
+        "f_009_data_otpravki_at": sent,
+        "f_009_data_otpravki_date": _date(sent),
+        "f_010_vremya_otpravki": _display(mapped.get("sent_time_samara")),
+        "f_010_vremya_otpravki_id": None,
+        "f_011_napravlenie_soobshcheniya": _display(mapped.get("direction")),
+        "f_011_napravlenie_soobshcheniya_id": None,
+        "f_012_tekst_soobshcheniya": _display(mapped.get("message_text")),
+        "f_012_tekst_soobshcheniya_id": None,
+        "f_013_tip_soobshcheniya": _display(mapped.get("message_type")),
+        "f_013_tip_soobshcheniya_id": None,
+        "f_014_data_i_vremya_dostavki_at": delivered,
+        "f_014_data_i_vremya_dostavki_date": _date(delivered),
+        "f_015_data_i_vremya_prochteniya_at": read,
+        "f_015_data_i_vremya_prochteniya_date": _date(read),
+        "f_016_id_soobshcheniya_na_kotoroe_otvech": _text(mapped.get("reply_to_message_id")),
+        "f_017_nalichie_izobrazheniya": mapped.get("has_image"),
+        "f_018_nalichie_dokumenta": mapped.get("has_document"),
+        "f_019_nalichie_video": mapped.get("has_video"),
+        "f_020_nalichie_golosovogo_soobshcheniya": mapped.get("has_voice"),
+        "f_021_nazvanie_vlozhennogo_fayla": _display(mapped.get("attachment_name")),
+        "f_021_nazvanie_vlozhennogo_fayla_id": None,
+        "f_022_razmer_vlozhennogo_fayla": _display(mapped.get("attachment_size")),
+        "f_022_razmer_vlozhennogo_fayla_id": None,
+        "f_023_podpis_k_vlozheniyu": _display(mapped.get("attachment_caption")),
+        "f_023_podpis_k_vlozheniyu_id": None,
+        "f_024_ssylka_na_vlozhenie": _display(mapped.get("attachment_url")),
+        "f_024_ssylka_na_vlozhenie_id": None,
+        "f_025_oshibka_otpravki_soobshcheniya": _display(mapped.get("send_error")),
+        "f_025_oshibka_otpravki_soobshcheniya_id": None,
+        "f_026_priznak_avtomaticheskogo_soobshche": None,
+        "f_027_priznak_massovoy_rassylki": None,
+    }
 
 
-def _timestamp_slots(value: Any, label: str) -> dict[str, date | datetime | None]:
-    if value is None:
-        return {"date": None, "timestamp": None}
-    if isinstance(value, datetime):
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError(f"Radist {label} datetime must include a timezone")
-        return {"date": None, "timestamp": value.astimezone(timezone.utc)}
-    if type(value) is date:
-        return {"date": value, "timestamp": None}
-    raise TypeError(f"Radist {label} must be datetime, date, or None")
+def map_client(mapped: dict[str, Any]) -> dict[str, Any]:
+    phone = _text(mapped.get("radist_contact_phone"))
+    chat_phone = _text(mapped.get("chat_phone"))
+    return {
+        "f_028_id_kontakta_radist": _text(mapped.get("radist_contact_id")),
+        "f_029_imya_kontakta_radist": _display(mapped.get("radist_contact_name")),
+        "f_029_imya_kontakta_radist_id": None,
+        "f_030_telefon_kontakta_radist_original": phone,
+        "f_030_telefon_kontakta_radist_normalized": None,
+        "f_031_telefon_iz_chata_radist_original": chat_phone,
+        "f_031_telefon_iz_chata_radist_normalized": None,
+        "f_032_telegram_user_id": _text(mapped.get("telegram_user_id")),
+        "f_033_telegram_username": _display(mapped.get("telegram_username")),
+        "f_033_telegram_username_id": None,
+        "f_034_max_user_id": _text(mapped.get("max_user_id")),
+        "f_035_ssylka_na_sotsialnyy_profil": _display(mapped.get("social_profile_link")),
+        "f_035_ssylka_na_sotsialnyy_profil_id": None,
+        "f_036_spisok_chatov_klienta": mapped.get("client_chats"),
+    }
 
 
-def _mapped_fields(
-    record: Mapping[str, Any],
-    fields: tuple[tuple[str, str, str], ...],
-    *,
-    identifiers: frozenset[str] = frozenset(),
-    booleans: frozenset[str] = frozenset(),
-    integer_text: frozenset[str] = frozenset(),
-) -> dict[str, dict[str, Any]]:
-    result: dict[str, dict[str, Any]] = {}
-    for number, slot, key in fields:
-        value = record.get(key)
-        if key in identifiers:
-            value = _external_id(value, key)
-        elif key in booleans:
-            value = _boolean(value, key)
+def map_author(mapped: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "f_047_id_avtora_soobshcheniya_radist": _text(mapped.get("author_id")),
+        "f_048_vneshniy_id_avtora_radist": _text(mapped.get("author_external_id")),
+        "f_049_imya_avtora_soobshcheniya": _display(mapped.get("author_name")),
+        "f_049_imya_avtora_soobshcheniya_id": None,
+        "f_050_user_id_avtora_radist": _text(mapped.get("author_user_id")),
+    }
+
+
+def _apply_rows(conn: Any, table: str, identity_column: str, section_id: int,
+                rows: dict[str, dict[str, Any]], *, preserve_nulls: bool = False) -> tuple[int, int]:
+    """Upsert by the documented Radist stable ID, assigning section-local IDs."""
+    if not rows:
+        return 0, 0
+    ident = sql.Identifier(identity_column)
+    tbl = sql.Identifier("public", table)
+    existing_rows = conn.execute(
+        sql.SQL("SELECT record_id, {} FROM {} WHERE {} = ANY(%s)").format(ident, tbl, ident),
+        (list(rows),),
+    ).fetchall()
+    existing = {str(value): int(record_id) for record_id, value in existing_rows if value is not None}
+    if len(existing) != len(existing_rows):
+        raise RuntimeError(f"В {table} обнаружены дубли идентификатора {identity_column}; остановлено без записи.")
+    next_id = conn.execute(sql.SQL("SELECT COALESCE(max(record_id), 0) + 1 FROM {}").format(tbl)).fetchone()[0]
+    inserted = 0
+    updated = 0
+    for key, fields in rows.items():
+        if key in existing:
+            fields["record_id"] = existing[key]
+            updated += 1
         else:
-            value = _text(value, key, allow_integer=key in integer_text)
-        result[number] = {slot: value}
-    return result
-
-
-def map_radist_message_to_fields(message: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    """Map one normalized Radist message to source field slots 1–25.
-
-    Expected keys are the canonical names used in _MESSAGE_FIELDS. sent_at,
-    delivered_at, and read_at are aware datetimes or date-only values. Send
-    flags are mapped only when supplied; they are not inferred from message
-    text, author, or attachment shape.
-    """
-    _require_mapping(message, "message")
-    message_id = _external_id(message.get("radist_message_id"), "radist_message_id", required=True)
-
-    result = _mapped_fields(
-        message,
-        _MESSAGE_FIELDS,
-        identifiers=frozenset({
-            "radist_message_id", "messenger_message_id", "amocrm_message_id", "radist_chat_id",
-            "messenger_chat_id", "radist_channel_id", "reply_to_message_id",
-        }),
-        booleans=frozenset({"has_image", "has_document", "has_video", "has_voice"}),
-        integer_text=frozenset({"attachment_size"}),
+            fields["record_id"] = next_id
+            next_id += 1
+            inserted += 1
+        fields["section_id"] = section_id
+    columns = sorted(set().union(*(row.keys() for row in rows.values())) | {"record_id", "section_id"})
+    col_sql = sql.SQL(", ").join(map(sql.Identifier, columns))
+    placeholders = sql.SQL(", ").join(sql.Placeholder() for _ in columns)
+    updates = sql.SQL(", ").join(
+        sql.SQL("{} = COALESCE(EXCLUDED.{}, target.{})").format(
+            sql.Identifier(col), sql.Identifier(col), sql.Identifier(col)
+        ) if preserve_nulls else sql.SQL("{} = EXCLUDED.{}").format(sql.Identifier(col), sql.Identifier(col))
+        for col in columns if col not in ("record_id", "section_id")
     )
-    result["1"] = {"value": message_id}
-    for number, key in (("9", "sent_at"), ("14", "delivered_at"), ("15", "read_at")):
-        result[number] = _timestamp_slots(message.get(key), key)
-    return result
-
-
-def map_radist_client_to_fields(client: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    """Map one Radist client to source fields 28–36.
-
-    Fields derived by matching with amoCRM (37–46) are intentionally excluded.
-    """
-    _require_mapping(client, "client")
-    client_id = _external_id(client.get("radist_contact_id"), "radist_contact_id", required=True)
-    fields = _mapped_fields(
-        client,
-        _CLIENT_FIELDS,
-        identifiers=frozenset({"telegram_user_id", "max_user_id"}),
+    statement = sql.SQL("INSERT INTO {} AS target ({}) VALUES ({}) ON CONFLICT (record_id) DO UPDATE SET {}").format(
+        tbl, col_sql, placeholders, updates
     )
-    fields["28"] = {"value": client_id}
-
-    chat_ids = client.get("chat_ids")
-    if chat_ids is not None and (
-        not isinstance(chat_ids, Sequence)
-        or isinstance(chat_ids, (str, bytes, bytearray))
-    ):
-        raise TypeError("Radist chat_ids must be an array or None")
-    if chat_ids is not None:
-        fields["36"] = {"value": list(chat_ids)}
-    return fields
+    values = [tuple(Jsonb(row.get(col)) if col == "f_036_spisok_chatov_klienta" and row.get(col) is not None else row.get(col)
+                     for col in columns) for row in rows.values()]
+    with conn.cursor() as cur:
+        cur.executemany(statement, values)
+    return inserted, updated
 
 
-def map_radist_author_to_fields(author: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    """Map Radist author data to source fields 47–50.
+def run(start_date: str) -> dict[str, int]:
+    boundary_date = date.fromisoformat(start_date)
+    boundary = datetime.combine(boundary_date, time.min, tzinfo=SAMARA)
+    database_url = os.getenv("DATABASE_URL") or os.getenv("DATABASE_SESSION_POOLER")
+    schema = os.getenv("RADIST_DB_SCHEMA", "radist_raw")
+    if not database_url:
+        raise SystemExit("Нужен DATABASE_URL (или DATABASE_SESSION_POOLER).")
+    if not schema.replace("_", "").isalnum() or schema.lower() != schema:
+        raise SystemExit("Некорректный RADIST_DB_SCHEMA.")
+    import psycopg
 
-    amoCRM event authors and resolved CRM managers (fields 51–59) belong to
-    the CRM enrichment/matching layer and are not inferred here.
-    """
-    _require_mapping(author, "author")
-    author_id = _external_id(author.get("radist_author_id"), "radist_author_id", required=True)
-    fields = _mapped_fields(
-        author,
-        _AUTHOR_FIELDS,
-        identifiers=frozenset({"external_author_id", "user_id"}),
-    )
-    fields["47"] = {"value": author_id}
-    return fields
+    counts = {"source_messages": 0, "eligible_messages": 0,
+              "messages_inserted": 0, "messages_updated": 0,
+              "clients_inserted": 0, "clients_updated": 0,
+              "authors_inserted": 0, "authors_updated": 0,
+              "before_cutoff_skipped": 0, "invalid_timestamp_skipped": 0}
+    with psycopg.connect(database_url) as conn:
+        prerequisites = conn.execute(
+            "SELECT to_regclass('public.source_records'), to_regclass('public.source_record_versions')"
+        ).fetchone()
+        if not prerequisites or prerequisites[0] is None or prerequisites[1] is None:
+            raise RuntimeError(
+                "В production отсутствуют public.source_records и/или public.source_record_versions. "
+                "Триггеры типизированных разделов требуют эти таблицы; маппинг остановлен до любых записей."
+            )
+        source_rows = conn.execute(
+            sql.SQL("SELECT mapped FROM {}.records WHERE entity_type='messages' ORDER BY external_id").format(sql.Identifier(schema))
+        ).fetchall()
+        messages: dict[str, dict[str, Any]] = {}
+        clients: dict[str, dict[str, Any]] = {}
+        authors: dict[str, dict[str, Any]] = {}
+        counts["source_messages"] = len(source_rows)
+        for (mapped,) in source_rows:
+            if not isinstance(mapped, dict):
+                continue
+            sent_at = _dt(mapped.get("sent_at"))
+            if sent_at is None:
+                counts["invalid_timestamp_skipped"] += 1
+                continue
+            if sent_at < boundary.astimezone(timezone.utc):
+                counts["before_cutoff_skipped"] += 1
+                continue
+            message_id = _text(mapped.get("radist_message_id"))
+            if message_id is None:
+                continue
+            messages[message_id] = map_message(mapped)
+            counts["eligible_messages"] += 1
+            contact_id = _text(mapped.get("radist_contact_id"))
+            if contact_id:
+                # Last non-null API evidence wins; nulls never erase known values.
+                target = clients.setdefault(contact_id, {})
+                for column, value in map_client(mapped).items():
+                    if value is not None:
+                        target[column] = value
+                target["f_028_id_kontakta_radist"] = contact_id
+            author_id = _text(mapped.get("author_id"))
+            if author_id:
+                target = authors.setdefault(author_id, {})
+                for column, value in map_author(mapped).items():
+                    if value is not None:
+                        target[column] = value
+                target["f_047_id_avtora_soobshcheniya_radist"] = author_id
+        # All three writes are one transaction; table locks protect record_id allocation.
+        with conn.transaction():
+            for name in (TABLES["messages"], TABLES["clients"], TABLES["authors"]):
+                conn.execute(sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE").format(sql.Identifier("public", name)))
+            pairs = (
+                ("messages", "f_001_id_soobshcheniya_radist", 17, messages),
+                ("clients", "f_028_id_kontakta_radist", 18, clients),
+                ("authors", "f_047_id_avtora_soobshcheniya_radist", 19, authors),
+            )
+            for kind, identity, section, data in pairs:
+                ins, upd = _apply_rows(
+                    conn, TABLES[kind], identity, section, data,
+                    preserve_nulls=(kind != "messages"),
+                )
+                counts[f"{kind}_inserted"] = ins
+                counts[f"{kind}_updated"] = upd
+    return counts
+
+
+def main() -> None:
+    load_dotenv()
+    parser = argparse.ArgumentParser(description="Map Radist raw rows into source sections 17–19")
+    parser.add_argument("--start-date", default=os.getenv("RADIST_START_DATE", "2026-11-01"))
+    args = parser.parse_args()
+    result = run(args.start_date)
+    print(json.dumps({"status": "completed", "start_date": args.start_date, "counts": result}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
