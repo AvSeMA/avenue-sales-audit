@@ -658,7 +658,7 @@ class AmoCRMMapperStore:
             SELECT rif.section_id, fr.source_field_number, rif.registry_id
             FROM public.record_identity_fields rif
             JOIN public.field_registry fr ON fr.section_id=rif.section_id AND fr.registry_id=rif.registry_id
-            JOIN public.field_sections fs USING (section_id)
+            JOIN public.field_sections fs ON fs.section_id=rif.section_id
             WHERE fs.source_name='amoCRM' AND fs.section_id BETWEEN 1 AND 14
         """).fetchall()
         for section_id, field_number, registry_id in identity_rows:
