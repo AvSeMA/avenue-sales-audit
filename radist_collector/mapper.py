@@ -24,6 +24,67 @@ TABLES = {
 }
 
 
+def _record_id_sequence_floor(
+    sequence_value: int,
+    sequence_called: bool,
+    source_record_max: int | None,
+    typed_record_maxima: list[int | None],
+) -> int:
+    """Return a safe nextval floor for existing unified and typed records."""
+    values = [source_record_max or 0]
+    values.extend(value or 0 for value in typed_record_maxima)
+    if sequence_called:
+        values.append(sequence_value)
+    return max(values, default=0)
+
+
+def _ensure_record_id_sequence(conn: Any) -> int:
+    """Advance the unified record sequence past legacy typed-table IDs.
+
+    The approved source tables predate source_records in production. Their
+    record_id values must remain stable, so the shared sequence must start
+    above every existing typed ID before source_records rows are allocated.
+    """
+    sequence_name = conn.execute(
+        "SELECT pg_get_serial_sequence('public.source_records', 'record_id')"
+    ).fetchone()[0]
+    if not sequence_name:
+        raise RuntimeError("Не найдена последовательность public.source_records.record_id.")
+
+    sequence_parts = sequence_name.split(".")
+    if len(sequence_parts) != 2:
+        raise RuntimeError(f"Неожиданный формат имени последовательности: {sequence_name!r}.")
+    sequence_value, sequence_called = conn.execute(
+        sql.SQL("SELECT last_value,is_called FROM {}")
+        .format(sql.Identifier(*sequence_parts))
+    ).fetchone()
+    source_record_max = conn.execute(
+        "SELECT max(record_id) FROM public.source_records"
+    ).fetchone()[0]
+    typed_tables = conn.execute(
+        """SELECT DISTINCT c.table_name
+           FROM information_schema.columns c
+           JOIN public.field_registry fr ON fr.storage_table=c.table_name
+           WHERE c.table_schema='public' AND c.table_name LIKE 'src_%'
+             AND c.column_name='record_id'
+           ORDER BY c.table_name"""
+    ).fetchall()
+    typed_record_maxima: list[int | None] = []
+    for (table_name,) in typed_tables:
+        maximum = conn.execute(
+            sql.SQL("SELECT max(record_id) FROM {}")
+            .format(sql.Identifier("public", table_name))
+        ).fetchone()[0]
+        typed_record_maxima.append(maximum)
+
+    floor = _record_id_sequence_floor(
+        sequence_value, sequence_called, source_record_max, typed_record_maxima
+    )
+    if floor > 0 and (not sequence_called or floor > sequence_value):
+        conn.execute("SELECT setval(%s::regclass,%s,true)", (sequence_name, floor))
+    return floor
+
+
 def _text(value: Any) -> str | None:
     return None if value is None else str(value)
 
@@ -319,8 +380,13 @@ def run(start_date: str) -> dict[str, int]:
                 client_raw[str(contact_id)] = raw
         # All three writes are one transaction; table locks protect record_id allocation.
         with conn.transaction():
+            conn.execute(
+                sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE")
+                .format(sql.Identifier("public", "source_records"))
+            )
             for name in (TABLES["messages"], TABLES["clients"], TABLES["authors"]):
                 conn.execute(sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE").format(sql.Identifier("public", name)))
+            counts["record_id_sequence_floor"] = _ensure_record_id_sequence(conn)
             pairs = (
                 ("messages", "f_001_id_soobshcheniya_radist", 17, "1", "radist_message", messages, message_raw),
                 ("clients", "f_028_id_kontakta_radist", 18, "28", "radist_contact", clients, client_raw),
@@ -349,3 +415,20 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+from radist_collector.mapper import _record_id_sequence_floor
+
+
+def test_sequence_floor_advances_past_legacy_typed_ids():
+    assert _record_id_sequence_floor(152_982, True, None, [153_026, 41_043, 145_305]) == 153_026
+
+
+def test_sequence_floor_keeps_ahead_sequence_value():
+    assert _record_id_sequence_floor(200_000, True, 152_000, [153_026]) == 200_000
+
+
+def test_uncalled_sequence_uses_existing_records():
+    assert _record_id_sequence_floor(1, False, 50, [75, None]) == 75
+
+
+def test_empty_uncalled_sequence_stays_at_zero_floor():
+    assert _record_id_sequence_floor(1, False, None, [None]) == 0
