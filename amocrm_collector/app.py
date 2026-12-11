@@ -181,6 +181,8 @@ async def collect_filtered(
                     if cutoff is not None:
                         rows = [row for row in rows if created_on_or_after(row, cutoff)]
                     for row in rows:
+                        if collection == "events" and (str(row.get("entity_type") or row.get("entity") or "").lower() not in {"lead", "contact"} or str(row.get("entity_id")) not in batch):
+                            continue
                         key = entity_id(row)
                         if key is not None:
                             batch_rows[key] = row
@@ -231,20 +233,12 @@ def related_queries(
     task_ids: set[str] | None = None,
 ) -> list[tuple[str, str, dict[str, Any], int]]:
     queries: list[tuple[str, str, dict[str, Any], int]] = []
-    if resource == "tasks":
-        for entity_type in ("leads", "contacts", "companies", "customers"):
-            ids = sorted(relations[entity_type])
-            if ids:
-                queries.append((
-                    "api/v4/tasks", "tasks",
-                    {"filter[entity_type]": entity_type, "_ids": ids},
-                    RELATED_BATCH_SIZE,
-                ))
+    if resource in {"tasks", "tasks_notes", "task_types"}:
+        return []
     elif resource == "events":
         for entity_type, ids in (
             ("lead", relations["leads"]),
             ("contact", relations["contacts"]),
-            ("task", task_ids or set()),
         ):
             ordered = sorted(ids)
             if ordered:
@@ -255,7 +249,7 @@ def related_queries(
                 ))
     elif resource.endswith("_notes"):
         entity_type = resource.removesuffix("_notes")
-        ids = (task_ids or set()) if entity_type == "tasks" else relations[entity_type]
+        ids = relations[entity_type]
         ordered = sorted(ids)
         if ordered:
             queries.append((
@@ -368,7 +362,7 @@ async def collect_all(
         raise RuntimeError("Сбор справочников завершился с ошибками: " + ", ".join(
             f"{name}: {error}" for name, error in failures
         ))
-    # Histories, notes, tasks, chat links and talks cover every contact in the
+    # Business histories, notes, chat links and talks cover every contact in the
     # requested date window, including clients without a target-pipeline deal.
     relations["contacts"].update(
         value for row in contact_rows if (value := entity_id(row)) is not None
@@ -380,21 +374,15 @@ async def collect_all(
     # receive an exact display label from the approved typed source tables.
     results["pipelines_and_statuses"] = await collect_pipeline_statuses(api, store)
     event_types = await api.small_result("api/v4/events/types", "events_types")
+    event_types = [row for row in event_types if "task" not in str(row.get("key") or row.get("type") or "").lower()]
     results["event_types"] = store.upsert_page("event_types", event_types)
     store.mark_complete("event_types")
-    task_types = await api.small_result("api/v4/account", "task_types", {"with": "task_types"})
-    results["task_types"] = store.upsert_page("task_types", task_types)
-    store.mark_complete("task_types")
-
-    task_count, tasks = await collect_filtered(api, store, "tasks", related_queries("tasks", relations), cutoff)
-    results["tasks"] = task_count
-    task_ids = {value for task in tasks if (value := entity_id(task)) is not None}
     results["contact_chats"] = await collect_contact_chats(api, store, relations["contacts"])
 
     for resource in ("events", "leads_notes", "contacts_notes", "companies_notes",
                      "customers_notes", "talks"):
         count, _ = await collect_filtered(
-            api, store, resource, related_queries(resource, relations, task_ids), cutoff
+            api, store, resource, related_queries(resource, relations), cutoff
         )
         results[resource] = count
 
@@ -416,7 +404,9 @@ async def resume_talks(
     # contact links. Re-read only the target pipeline deal list to reconstruct
     # its exact relationships; contacts, tasks, lookups, events and notes are
     # not re-collected.
-    leads = await collect_physical_leads(api, store, cutoff)
+    saved_leads: list[dict[str, Any]] = []
+    await collect_physical_leads(api, store, cutoff, saved_rows_out=saved_leads)
+    leads = saved_leads
     if not leads:
         raise RuntimeError("Не найдено сохранённых в API сделок воронки «Физ. отдел» для продолжения")
     relations = lead_relations(leads)
