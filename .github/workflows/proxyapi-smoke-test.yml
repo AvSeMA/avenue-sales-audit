@@ -1,0 +1,76 @@
+name: ProxyAPI synthetic smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      PROXY_API_KEY: ${{ secrets.PROXY_API_KEY }}
+    steps:
+      - name: Send one synthetic request (no CRM data)
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          key = os.environ.get("PROXY_API_KEY")
+          if not key:
+              raise SystemExit("PROXY_API_KEY secret is missing")
+
+          schema = {
+              "name": "connectivity_check",
+              "strict": True,
+              "schema": {
+                  "type": "object",
+                  "properties": {"status": {"type": "string", "enum": ["ok"]}},
+                  "required": ["status"],
+                  "additionalProperties": False,
+              },
+          }
+          body = {
+              "model": "openai/gpt-6.1-terra",
+              "messages": [
+                  {"role": "system", "content": "Return the required JSON object."},
+                  {"role": "user", "content": "Reply with status ok."},
+              ],
+              "reasoning_effort": "low",
+              "max_completion_tokens": 64,
+              "response_format": {"type": "json_schema", "json_schema": schema},
+          }
+          request = urllib.request.Request(
+              "https://api.proxyapi.ru/v1/chat/completions",
+              data=json.dumps(body).encode("utf-8"),
+              headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  result = json.loads(response.read().decode("utf-8"))
+          except urllib.error.HTTPError as error:
+              raise SystemExit(f"ProxyAPI returned HTTP {error.code}; response body suppressed")
+          except (TimeoutError, urllib.error.URLError) as error:
+              raise SystemExit(f"ProxyAPI transport failed: {type(error).__name__}")
+
+          content = result["choices"][0]["message"]["content"]
+          if isinstance(content, list):
+              content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+          parsed = json.loads(content)
+          if parsed != {"status": "ok"}:
+              raise SystemExit("Synthetic response failed the expected schema")
+          usage = result.get("usage", {})
+          print(json.dumps({
+              "status": "ok",
+              "model": result.get("model"),
+              "input_tokens": usage.get("prompt_tokens", usage.get("input_tokens")),
+              "output_tokens": usage.get("completion_tokens", usage.get("output_tokens")),
+              "request_id": result.get("id"),
+          }))
+          PY
