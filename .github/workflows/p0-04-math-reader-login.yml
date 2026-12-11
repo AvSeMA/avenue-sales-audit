@@ -1,0 +1,59 @@
+name: P0-04 Math Layer restricted login
+on:
+  push:
+    branches: [p0-04-access-diagnostics]
+    paths: ['.github/workflows/p0-04-math-reader-login.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: python3 -m pip install 'psycopg[binary]==3.2.12'
+      - name: Verify actual math reader login and read-only access
+        env:
+          MATH_DATABASE_URL: ${{ secrets.MATH_DATABASE_URL }}
+        run: |
+          set +x
+          python3 - <<'PY'
+          import os, sys
+          from urllib.parse import urlsplit, unquote
+          import psycopg
+          phase="config"
+          try:
+              u=urlsplit(os.environ.pop("MATH_DATABASE_URL"))
+              ref="yhiigmcaejbkeqprzyvi"
+              host=u.hostname or ""
+              user=unquote(u.username or "")
+              if not ((host.endswith(".pooler.supabase.com") and user=="avenue_math_login."+ref) or (host=="db."+ref+".supabase.co" and user=="avenue_math_login")) or u.path!="/postgres" or u.port!=5432:
+                  raise RuntimeError("wrong_target")
+              phase="login"
+              with psycopg.connect(host=host,port=5432,user=user,password=unquote(u.password or ""),dbname="postgres",sslmode="require",connect_timeout=12) as c:
+                  row=c.execute("SELECT current_user,rolbypassrls,rolsuper,rolcreaterole,rolcreatedb FROM pg_roles WHERE rolname=current_user").fetchone()
+                  if row != ("avenue_math_login",False,False,False,False):
+                      raise RuntimeError("wrong_identity")
+                  phase="positive"
+                  for t in ("src_02_amocrm_2_sdelki","src_03_amocrm_3_polzovatelskie_polya_kartochki_sd","src_04_amocrm_4_istoriya_izmeneniy_sdelok","src_12_amocrm_12_spravochnik_voronki_i_etapov"):
+                      c.execute("SELECT * FROM public."+t+" LIMIT 1").fetchone()
+                  c.execute("SELECT record_id,section_id,record_kind,external_record_id,is_deleted FROM public.source_records LIMIT 1").fetchone()
+                  c.execute("SELECT * FROM analytics.sales_publication_state WHERE state_id=1").fetchone()
+                  if c.execute("SELECT EXISTS(SELECT 1 FROM public.source_records WHERE section_id NOT IN (2,3) OR record_kind<>'leads')").fetchone()[0]:
+                      raise RuntimeError("scope_leak")
+                  phase="negative"
+                  if c.execute("SELECT has_table_privilege(current_user,'public.source_records','TRUNCATE')").fetchone()[0]:
+                      raise RuntimeError("truncate_allowed")
+                  probes=["SELECT raw_payload FROM public.source_records LIMIT 1","SELECT * FROM public.src_01_amocrm_1_kontakty_vsya_klientskaya_baza LIMIT 1","SELECT * FROM public.app_user_access LIMIT 1","UPDATE public.src_02_amocrm_2_sdelki SET section_id=section_id WHERE false","DELETE FROM public.src_02_amocrm_2_sdelki WHERE false","CREATE TABLE public.p0_math_forbidden_probe(id int)"]
+                  for q in probes:
+                      try:
+                          with c.transaction():
+                              c.execute(q)
+                              raise RuntimeError("unexpected_access")
+                      except psycopg.errors.InsufficientPrivilege:
+                          pass
+                  c.rollback()
+                  print("PASS: verified math login, 6 positive reads, scoped rows, 7 negative ACL tests")
+          except Exception as e:
+              print("FAIL phase:",phase,"type:",type(e).__name__,"SQLSTATE:",getattr(e,"sqlstate",None) or "-")
+              sys.exit(1)
+          PY
