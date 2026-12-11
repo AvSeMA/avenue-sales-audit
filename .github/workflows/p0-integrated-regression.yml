@@ -1,0 +1,19 @@
+name: P0 integrated regression
+on:
+  push:
+    branches: ['integration/p0-acceptance-20261212']
+    paths: ['amocrm_collector/**','radist_collector/**','onlinepbx_collector/**','summari_collector/**','math_layer/**','tests/**','scripts/**','.github/workflows/p0-integrated-regression.yml']
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r amocrm_collector/requirements.txt -r radist_collector/requirements.txt -r onlinepbx_collector/requirements.txt -r summari_collector/requirements.txt pytest==8.3.5
+      - run: python -m compileall -q amocrm_collector radist_collector onlinepbx_collector summari_collector math_layer scripts
+      - run: PYTHONPATH=. python -m pytest -q amocrm_collector/tests radist_collector/tests summari_collector/tests math_layer/tests
