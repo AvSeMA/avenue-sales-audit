@@ -52,6 +52,8 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -f database/tests/p0_01_metadata_environment.sql
       - name: Restore four real analytics RPC definitions (SQL source only)
         run: psql -v ON_ERROR_STOP=1 -f database/tests/p0_01_metadata_analytics_rpc.sql
+      - name: Load metadata-only field mappings (no client values)
+        run: psql -v ON_ERROR_STOP=1 -f database/tests/p0_01_metadata_registry.sql
       - name: Apply proposed containment migration
         run: psql -v ON_ERROR_STOP=1 -f database/migrations/20261211_p0_01_contain_client_table_access.sql
       - name: SQL effective-privilege assertions
