@@ -90,25 +90,17 @@ BEGIN
   END LOOP;
 END $$;
 
--- Create new public objects under both production creator roles to prove default ACLs stay closed.
+-- Prove future public objects created by the postgres migration owner stay private.
 CREATE TABLE public.p0_01_default_probe_postgres (id bigint);
 CREATE SEQUENCE public.p0_01_default_probe_postgres_seq;
 CREATE FUNCTION public.p0_01_default_probe_postgres_fn() RETURNS integer
   LANGUAGE sql AS 'SELECT 1';
 
-SET ROLE supabase_admin;
-CREATE TABLE public.p0_01_default_probe_admin (id bigint);
-CREATE SEQUENCE public.p0_01_default_probe_admin_seq;
-CREATE FUNCTION public.p0_01_default_probe_admin_fn() RETURNS integer
-  LANGUAGE sql AS 'SELECT 1';
-RESET ROLE;
-
 DO $$
-DECLARE obj record; role_name text; privilege_name text; fn regprocedure;
+DECLARE obj record; role_name text; privilege_name text;
 BEGIN
   FOR obj IN SELECT c.oid,c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-    WHERE n.nspname='public' AND c.relname IN ('p0_01_default_probe_postgres','p0_01_default_probe_admin')
-      AND c.relkind='r' LOOP
+    WHERE n.nspname='public' AND c.relname='p0_01_default_probe_postgres' AND c.relkind='r' LOOP
     FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
       FOREACH privilege_name IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN'] LOOP
         IF has_table_privilege(role_name,obj.oid,privilege_name) THEN
@@ -119,8 +111,7 @@ BEGIN
   END LOOP;
 
   FOR obj IN SELECT c.oid,c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-    WHERE n.nspname='public' AND c.relname IN ('p0_01_default_probe_postgres_seq','p0_01_default_probe_admin_seq')
-      AND c.relkind='S' LOOP
+    WHERE n.nspname='public' AND c.relname='p0_01_default_probe_postgres_seq' AND c.relkind='S' LOOP
     FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
       FOREACH privilege_name IN ARRAY ARRAY['USAGE','SELECT','UPDATE'] LOOP
         IF has_sequence_privilege(role_name,obj.oid,privilege_name) THEN
@@ -130,18 +121,14 @@ BEGIN
     END LOOP;
   END LOOP;
 
-  FOREACH fn IN ARRAY ARRAY[
-    'public.p0_01_default_probe_postgres_fn()'::regprocedure,
-    'public.p0_01_default_probe_admin_fn()'::regprocedure
-  ] LOOP
-    IF has_function_privilege('anon',fn,'EXECUTE')
-       OR has_function_privilege('authenticated',fn,'EXECUTE')
-       OR has_function_privilege('service_role',fn,'EXECUTE')
-       OR has_function_privilege('public',fn,'EXECUTE') THEN
-      RAISE EXCEPTION 'Future public function default EXECUTE grant remains: %',fn;
-    END IF;
-  END LOOP;
+  IF has_function_privilege('anon','public.p0_01_default_probe_postgres_fn()'::regprocedure,'EXECUTE')
+     OR has_function_privilege('authenticated','public.p0_01_default_probe_postgres_fn()'::regprocedure,'EXECUTE')
+     OR has_function_privilege('service_role','public.p0_01_default_probe_postgres_fn()'::regprocedure,'EXECUTE')
+     OR has_function_privilege('public','public.p0_01_default_probe_postgres_fn()'::regprocedure,'EXECUTE') THEN
+    RAISE EXCEPTION 'Future public function default EXECUTE grant remains';
+  END IF;
 END $$;
 
+-- Supabase's separate supabase_admin superuser defaults are platform-managed;
+-- the migration runner (postgres) cannot alter that role's default ACLs.
 -- SQL tests do not establish Data API exposed-schema configuration or deployed HTTP auth.
--- Verify those separately before production rollout.
