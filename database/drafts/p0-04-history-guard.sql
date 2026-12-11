@@ -69,20 +69,3 @@ REVOKE INSERT ON public.source_record_versions FROM avenue_etl;
 REVOKE USAGE ON SEQUENCE public.source_record_versions_version_id_seq FROM avenue_etl;
 DROP POLICY avenue_etl_insert ON public.source_record_versions;
 COMMIT;
-
- LOOP
-   EXECUTE format('GRANT SELECT ON public.%I TO avenue_history_writer',t);
-   EXECUTE format('CREATE POLICY history_read ON public.%I FOR SELECT TO avenue_history_writer USING (true)',t);
- END LOOP;
-END $;
--- These trigger-only functions need privileged history writes; fixed search_path,
--- no public execution, no caller-supplied SQL. No login/membership for writer.
-ALTER FUNCTION public.preserve_source_record_history() OWNER TO avenue_history_writer;
-ALTER FUNCTION public.snapshot_source_section_row() OWNER TO avenue_history_writer;
-ALTER FUNCTION public.preserve_source_record_history() SECURITY DEFINER;
-ALTER FUNCTION public.snapshot_source_section_row() SECURITY DEFINER;
-REVOKE EXECUTE ON FUNCTION public.preserve_source_record_history(), public.snapshot_source_section_row() FROM PUBLIC, anon, authenticated, service_role, avenue_etl;
-REVOKE INSERT ON public.source_record_versions FROM avenue_etl;
-REVOKE USAGE ON SEQUENCE public.source_record_versions_version_id_seq FROM avenue_etl;
-DROP POLICY avenue_etl_insert ON public.source_record_versions;
-COMMIT;
