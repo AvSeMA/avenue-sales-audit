@@ -113,7 +113,8 @@ class APITests(unittest.TestCase):
         def handler(request):
             requested.append(dict(request.url.params))
             return httpx.Response(200, json={"_embedded": {"contacts": [
-                {"id": 1, "created_at": 1793476799},
+                {"id": 0, "created_at": 1669838399},
+                {"id": 1, "created_at": 1793476799,"email":"not-collected@example.test"},
                 {"id": 2, "created_at": 1793476800},
             ]}})
 
@@ -127,9 +128,10 @@ class APITests(unittest.TestCase):
             return count, store
 
         count, store = asyncio.run(run_case())
-        self.assertEqual(requested[0]["filter[created_at][from]"], "1793476799")
-        self.assertEqual(count, 1)
-        self.assertEqual([row["id"] for _, row in store.rows], [2])
+        self.assertEqual(requested[0]["filter[created_at][from]"], str(start_timestamp("2022-12-01")-1))
+        self.assertEqual(count, 2)
+        self.assertEqual([(name,row["id"]) for name,row in store.rows], [("contacts_minimal",1),("contacts",2)])
+        self.assertNotIn("email",store.rows[0][1])
 
     def test_retry_after_429(self):
         attempts = []
