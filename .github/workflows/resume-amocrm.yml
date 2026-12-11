@@ -32,14 +32,15 @@ jobs:
       - name: Require amoCRM and database secrets
         env:
           AMOCRM_ACCESS_TOKEN: ${{ secrets.AMOCRM_ACCESS_TOKEN }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DATABASE_URL: ${{ secrets.AMOCRM_DATABASE_URL }}
         run: |
           test -n "$AMOCRM_ACCESS_TOKEN" || { echo "Missing AMOCRM_ACCESS_TOKEN secret"; exit 1; }
-          test -n "$DATABASE_URL" || { echo "Missing DATABASE_URL secret"; exit 1; }
+          test -n "$DATABASE_URL" || { echo "Missing AMOCRM_DATABASE_URL secret"; exit 1; }
+          python scripts/verify_collector_role.py avenue_amocrm
       - name: Validate target date and Supabase project
         env:
           START_DATE: ${{ inputs.start_date }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DATABASE_URL: ${{ secrets.AMOCRM_DATABASE_URL }}
         run: |
           PYTHONPATH=. python -c 'import os; from amocrm_collector.date_scope import start_timestamp; d=os.environ["START_DATE"]; assert d >= "2026-11-01", "start_date cannot be earlier than 2026-11-01"; print(start_timestamp(d))'
           python - <<'PY'
@@ -54,7 +55,7 @@ jobs:
         env:
           AMOCRM_BASE_URL: ${{ secrets.AMOCRM_BASE_URL || 'https://avenue1.amocrm.ru' }}
           AMOCRM_ACCESS_TOKEN: ${{ secrets.AMOCRM_ACCESS_TOKEN }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DATABASE_URL: ${{ secrets.AMOCRM_DATABASE_URL }}
           DB_SCHEMA: public
           AMOCRM_START_DATE: ${{ inputs.start_date }}
           AMOCRM_REQUESTS_PER_SECOND: '6'
