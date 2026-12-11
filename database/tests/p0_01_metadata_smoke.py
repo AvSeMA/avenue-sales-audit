@@ -57,6 +57,12 @@ with psycopg.connect(url) as conn:
              number == 1),
         )
     conn.execute("INSERT INTO public.record_identity_fields(section_id,registry_id) VALUES (1,101),(26,26001)")
+    # Synthetic existing parent: matches non-empty production, no customer information.
+    conn.execute("""INSERT INTO public.source_records
+       (record_id,section_id,record_kind,record_key,identity_origin,external_record_id,
+        key_registry_id,update_policy,raw_payload,source_timezone,timezone_resolution)
+       VALUES (1,1,'contacts','SYNTHETIC-SEED','source','SYNTHETIC-SEED',
+               101,'A1','{}'::jsonb,'UTC','unix_epoch')""")
 
 # Exercise actual collector code, not just permission metadata.
 from amocrm_collector.storage import PostgresStore as AmoCRMStore
