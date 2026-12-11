@@ -2,7 +2,7 @@
 
 Сборщики данных amoCRM, Radist, Summari и OnlinePBX.
 
-GitHub Actions uses `amocrm_collector_v0.14.zip` for the amoCRM collector package.
+GitHub Actions installs and runs the tracked Python package directly from `amocrm_collector/`.
 
 ## amoCRM
 
