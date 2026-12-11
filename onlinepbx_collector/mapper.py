@@ -63,7 +63,7 @@ def map_call(call: dict[str, Any]) -> dict[str, Any]:
     def event_datetime(items: list[Any]) -> datetime | None:
         return next((_dt(item) for item in items if _dt(item) is not None), None)
     return {
-        "f_001_unikalny_identifikator_zvonka": _text(call.get("uuid")),
+        "f_001_unikalnyy_identifikator_zvonka": _text(call.get("uuid")),
         "f_002_data_i_vremya_nachala_zvonka_at": start,
         "f_002_data_i_vremya_nachala_zvonka_date": None,
         "f_003_data_i_vremya_okonchaniya_zvonka_at": end,
