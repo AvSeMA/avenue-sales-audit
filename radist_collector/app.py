@@ -278,7 +278,7 @@ class Collector:
             cursor_time = oldest
             if len(page) < 100:
                 # The response is exhausted for this chat's available history.
-                await self.save("messages", [], checkpoint_id=key, cursor=sync_mode, cursor_time=cursor_time, latest_time=page_latest, lower_bound=lower_bound, baseline_time=baseline_time, complete=True)
+                await self.save("messages", [], checkpoint_id=key, cursor=sync_mode, cursor_time=cursor_time, latest_time=latest_seen, lower_bound=lower_bound, baseline_time=baseline_time, complete=True)
                 return total
 
     async def collect_messages(self, connections: dict[str, dict[str, Any]], mode: str) -> None:
