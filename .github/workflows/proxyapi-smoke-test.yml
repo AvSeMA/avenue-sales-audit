@@ -2,11 +2,6 @@ name: ProxyAPI synthetic smoke test
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feat/ai-classifier-supabase-adapter
-    paths:
-      - ".github/workflows/proxyapi-smoke-test.yml"
 
 permissions:
   contents: read
