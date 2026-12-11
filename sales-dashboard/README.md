@@ -17,12 +17,12 @@ The Sales page exposes the nine required filters, first-transition/history limit
 ## Local setup
 
 1. Use Node.js 20.9 or later.
-2. Set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` in `.env.local`.
-3. Keep the service role key server-side. The browser receives neither privileged key.
+2. Set `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env.local`.
+3. The dashboard does not use a service-role key. The verified end-user session calls the scoped public RPCs.
 4. Run `npm ci`, `npm test`, `npm run build`, then `npm run dev`.
 
-The application authenticates through Supabase Auth. Read-only data requests run on Next.js server routes and call the existing analytics RPC. Do not execute collector jobs, write analytics facts, or apply migrations as part of a frontend deployment.
+The application authenticates through Supabase Auth. Read-only requests call public.get_sales_dashboard_scoped_v1 and public.get_sales_deals_scoped_v1 with the end-user JWT. Access is determined by the live, administrator-managed public.app_user_access mapping. An unassigned or inactive user is denied. Do not execute collector jobs, write analytics facts, or apply migrations as part of a frontend deployment.
 
 ## Vercel
 
-The Vercel project should use the repository `AvSeMA/avenue-sales-audit` with root directory `sales-dashboard`. Configure the three environment variables above as server-side environment variables in Vercel. Production deployment is complete only after the resulting deployment reports Ready and a signed-in session can open the dashboard.
+The Vercel project should use the repository `AvSeMA/avenue-sales-audit` with root directory `sales-dashboard`. Configure only SUPABASE_URL and SUPABASE_ANON_KEY for this dashboard. Apply and verify P0-02 scoped RPCs and an explicitly approved user entitlement before deploying this branch. Production deployment is complete only after the resulting deployment reports Ready and a signed-in session can open the dashboard.
