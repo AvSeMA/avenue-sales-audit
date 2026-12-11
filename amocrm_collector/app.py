@@ -11,11 +11,13 @@ from typing import Any, Iterable
 from dotenv import load_dotenv
 
 from .api import AmoCRMClient
-from .date_scope import created_on_or_after, start_timestamp
+from .date_scope import (created_on_or_after, created_timestamp, start_timestamp,
+                         CONTACT_BASE_START, ANALYTICS_START, minimal_contact,
+                         HISTORICAL_BUSINESS_RESOURCES)
 from .storage import PostgresStore
 
 OVERLAP_SECONDS = 300
-DEFAULT_START_DATE = "2026-11-01"
+DEFAULT_START_DATE = ANALYTICS_START
 PHYSICAL_PIPELINE_ID = 379278
 RELATED_BATCH_SIZE = 100
 EVENTS_BATCH_SIZE = 10
@@ -102,7 +104,14 @@ async def collect_resource(
         # can be populated without collecting those other deals into src_02.
         params["with"] = "leads"
     count = 0
+    if name == "contacts" and cutoff is not None:
+        params["filter[created_at][from]"] = start_timestamp(CONTACT_BASE_START) - 1
     async for rows in api.pages(path, collection, page_size=page_size, params=params):
+        if name == "contacts" and cutoff is not None:
+            older = [minimal_contact(row) for row in rows
+                     if created_on_or_after(row, start_timestamp(CONTACT_BASE_START))
+                     and not created_on_or_after(row, cutoff)]
+            count += store.upsert_page("contacts_minimal", older)
         if cutoff is not None and name in {"contacts", "events"}:
             rows = [row for row in rows if created_on_or_after(row, cutoff)]
         if collected_rows is not None:
@@ -320,7 +329,27 @@ async def collect_all(
     # Pipeline-specific leads are fetched first to establish the exact ID scope.
     saved_leads: list[dict[str, Any]] = []
     leads = await collect_physical_leads(api, store, cutoff, saved_rows_out=saved_leads)
-    relations = lead_relations(leads)
+    # Discover older leads with events in the analytics period; do not retain
+    # every old pipeline card merely because it was returned by the API.
+    if cutoff is not None:
+        old = {entity_id(row): row for row in leads
+               if not created_on_or_after(row, cutoff) and entity_id(row)}
+        qualifying = set()
+        for ids in [list(old)[i:i + EVENTS_BATCH_SIZE]
+                    for i in range(0, len(old), EVENTS_BATCH_SIZE)]:
+            async for events in api.pages("api/v4/events", "events", page_size=100,
+                    params={"filter[entity]": "lead", "filter[entity_id][]": ids,
+                            "filter[created_at][from]": cutoff - 1}):
+                for event in events:
+                    if (created_on_or_after(event, cutoff)
+                            and event.get("type") == "lead_status_changed"
+                            and str(event.get("entity_id")) in ids):
+                        qualifying.add(str(event["entity_id"]))
+        selected = [old[key] for key in sorted(qualifying)]
+        store.upsert_page("leads", selected)
+        saved_leads.extend(selected)
+    historical = lead_relations(saved_leads)
+    relations = lead_relations(saved_leads)
     contact_rows: list[dict[str, Any]] = []
 
     base_jobs = []
@@ -369,6 +398,13 @@ async def collect_all(
         )
         results[resource] = count
 
+    # Historical business data is scoped only to contacts tied to eligible
+    # target-pipeline deals. Never pass task IDs to this historical pass.
+    for resource in sorted(HISTORICAL_BUSINESS_RESOURCES - {"contact_chats"}):
+        count, _ = await collect_filtered(
+            api, store, resource, related_queries(resource, historical), None
+        )
+        results["historical_" + resource] = count
     return results
 
 
