@@ -1,0 +1,33 @@
+name: P0-09 sales validation
+on:
+  pull_request:
+    paths:
+      - 'math_layer/**'
+      - 'tests/**'
+      - 'sales-dashboard/**'
+      - '.github/workflows/p0-09-sales-validation.yml'
+  push:
+    branches: [p0-09-sales-validation]
+permissions:
+  contents: read
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_p0_09_sales_reference.py -v
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sales-dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm test
