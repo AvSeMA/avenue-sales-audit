@@ -41,3 +41,39 @@ def created_on_or_after(raw: dict[str, Any], cutoff: int) -> bool:
     """Fail closed when a date-scoped source record has no valid created_at."""
     timestamp = created_timestamp(raw)
     return timestamp is not None and timestamp >= cutoff
+
+
+# P0-06: approved independent business scopes.
+CONTACT_BASE_START = "2022-12-01"
+ANALYTICS_START = "2026-11-01"
+CONTACT_BASE_FIELDS = frozenset({1, 2, 5, 8, 14})
+HISTORICAL_BUSINESS_RESOURCES = frozenset({
+    "events", "leads_notes", "contacts_notes", "talks", "contact_chats",
+})
+HISTORICAL_EVENT_ENTITIES = frozenset({"lead", "contact"})
+
+
+def in_reporting_period(raw: dict[str, Any], start: int, end: int) -> bool:
+    """Only reporting events inside the half-open interval count."""
+    if end <= start:
+        raise ValueError("Invalid reporting interval")
+    timestamp = created_timestamp(raw)
+    return timestamp is not None and start <= timestamp < end
+
+
+def minimal_contact(raw: dict[str, Any]) -> dict[str, Any]:
+    """Project the five approved logical fields; do not retain other raw PII."""
+    result = {key: raw[key] for key in ("id", "name", "first_name",
+              "responsible_user_id", "lead_ids", "leads") if key in raw}
+    embedded = raw.get("_embedded")
+    if isinstance(embedded, dict) and "leads" in embedded:
+        result["_embedded"] = {"leads": embedded["leads"]}
+    result["custom_fields_values"] = [
+        {"field_code": "PHONE", "values": [
+            {"value": value["value"]} for value in (field.get("values") or [])
+            if isinstance(value, dict) and "value" in value
+        ]}
+        for field in (raw.get("custom_fields_values") or [])
+        if isinstance(field, dict) and str(field.get("field_code", "")).upper() == "PHONE"
+    ]
+    return result
