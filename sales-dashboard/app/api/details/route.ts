@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAnalyticsClient, getAuthenticatedUser } from "@/lib/supabase-server";
 
+import { salesScope } from "@/lib/sales-access.mjs";
+
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
-  if (!await getAuthenticatedUser()) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const user = await getAuthenticatedUser();
+  if (!user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const params = request.nextUrl.searchParams;
   const dateFrom = params.get("date_from");
   const dateTo = params.get("date_to");
@@ -18,6 +21,9 @@ export async function GET(request: NextRequest) {
   }
   const rawLimit = Number(params.get("limit") || 50);
   const rawOffset = Number(params.get("offset") || 0);
+  const scope = salesScope(user, filters.manager_id);
+  if (!scope) return NextResponse.json({ error: "forbidden" }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  if (scope.managerId) filters.manager_id = scope.managerId;
   const supabase = getAnalyticsClient();
   const { data, error } = await supabase.rpc("get_sales_deals_v1", {
     p_filters: filters,
