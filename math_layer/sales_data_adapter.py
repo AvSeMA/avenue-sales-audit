@@ -16,6 +16,8 @@ import urllib.request
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
+from .sales_history_coverage import reconcile_history
 from typing import Any, Mapping, Sequence
 
 from .calculations import Period
@@ -85,7 +87,7 @@ class SupabaseRestReader:
             request = urllib.request.Request(url, headers=headers, method="GET")
             try:
                 with urllib.request.urlopen(request, timeout=60) as response:
-                    payload = json.loads(response.read().decode("utf-8"), parse_float=__import__("decimal").Decimal)
+                    payload = json.loads(response.read().decode("utf-8"), parse_float=Decimal)
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")[:1200]
                 raise SalesDataUnavailable(f"Supabase GET {schema}.{table} failed ({exc.code}): {detail}") from exc
@@ -241,12 +243,23 @@ def _owner_at(deal_row: Mapping[str, Any], deal_history: Sequence[Mapping[str, A
     owner = deal_row.get("f_027_id_otvetstvennogo_menedzhera")
     owner = str(owner) if owner not in (None, "") else None
     later_changes = []
+    times = set()
     for row in deal_history:
-        changed_at = row.get("f_085_data_i_vremya_izmeneniya_at")
         old_owner = row.get("f_089_predydushchiy_otvetstvennyy_id")
         new_owner = row.get("f_090_novyy_otvetstvennyy_id")
-        if changed_at and old_owner not in (None, "") and new_owner not in (None, "") and _dt(changed_at, "owner change timestamp") > at:
-            later_changes.append((_dt(changed_at, "owner change timestamp"), str(old_owner), str(new_owner)))
+        if old_owner in (None, "") and new_owner in (None, ""):
+            if row.get("f_089_predydushchiy_otvetstvennyy") or row.get("f_090_novyy_otvetstvennyy"):
+                return None
+            continue
+        changed_at = _dt(row.get("f_085_data_i_vremya_izmeneniya_at"), "owner change timestamp")
+        if changed_at < at:
+            continue
+        # Same-second transfers cannot be ordered against a stage event
+        # without an independently proven sequence.
+        if changed_at == at or changed_at in times or old_owner in (None, "") or new_owner in (None, ""):
+            return None
+        times.add(changed_at)
+        later_changes.append((changed_at, str(old_owner), str(new_owner)))
     for _, old_owner, new_owner in sorted(later_changes, reverse=True):
         if owner != new_owner:
             return None
@@ -259,6 +272,7 @@ def normalize_sales_deals(
     *,
     stage_event_map: Mapping[str, str],
     history_complete: bool,
+    _staging_coverage=None,
 ) -> tuple[SalesDeal, ...]:
     """Map approved physical amoCRM tables to the math-layer input contract.
 
@@ -274,7 +288,11 @@ def normalize_sales_deals(
         raise SalesDataUnavailable("amoCRM deal history table is empty; first stage attainment cannot be proven")
     state = snapshot.publication_state
     history_start = _coverage_start(state.get("history_start"))
-    if not history_complete or state.get("status") not in {"ready", "published", "complete"}:
+    if _staging_coverage is not None:
+        history_start = _staging_coverage.start
+        if not _staging_coverage.complete:
+            raise SalesDataUnavailable("independent history reconciliation failed")
+    if not history_complete or (_staging_coverage is None and state.get("status") not in {"ready", "published", "complete"}):
         raise SalesDataUnavailable(
             "sales publication is not marked complete; refusing to turn missing history into zero metrics "
             f"(status={state.get('status')!r})"
@@ -345,11 +363,10 @@ def normalize_sales_deals(
             if not kind or not at:
                 continue
             event_at = _dt(at, "stage event timestamp")
-            owner_id = item.get("f_090_novyy_otvetstvennyy_id")
             events.append(SalesStageEvent(
                 event_type=kind,
                 at=event_at,
-                responsible_id=(str(owner_id) if owner_id not in (None, "") else _owner_at(row, raw_events, event_at)),
+                responsible_id=_owner_at(row, raw_events, event_at),
                 source_event_id=(str(item["f_083_id_sobytiya_izmeneniya_sdelki"])
                                  if item.get("f_083_id_sobytiya_izmeneniya_sdelki") not in (None, "") else None),
             ))
@@ -426,3 +443,22 @@ def compute_sales_dashboard_from_supabase(
         pipeline_id=PIPELINE_ID,
         cancelled_mapping_confirmed=cancelled_mapping_confirmed,
     )
+
+
+def normalize_sales_deals_for_staging(snapshot: SalesSourceSnapshot, *,
+        stage_event_map: Mapping[str, str], expected_event_ids: Sequence[str],
+        history_start: datetime, history_end: datetime, manifest_complete: bool):
+    """Prepare unpublished facts only after independent exact-ID reconciliation.
+
+    The manifest must cover all history needed to rewind the source snapshot,
+    including events before the first reporting date where applicable.
+    """
+    coverage = reconcile_history(snapshot.history, expected_ids=expected_event_ids,
+        start=history_start, end=history_end, manifest_complete=manifest_complete)
+    if not coverage.complete:
+        raise SalesDataUnavailable("independent CRM manifest does not match typed history")
+    if any(_dt(row.get("f_085_data_i_vremya_izmeneniya_at"), "history timestamp") >= history_end
+           for row in snapshot.history):
+        raise SalesDataUnavailable("source history extends beyond verified snapshot cutoff")
+    return normalize_sales_deals(snapshot, stage_event_map=stage_event_map,
+        history_complete=True, _staging_coverage=coverage), coverage
