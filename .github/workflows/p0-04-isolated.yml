@@ -1,0 +1,54 @@
+name: P0-04 isolated PostgreSQL RLS
+on:
+  push:
+    branches: [p0-04-access-diagnostics]
+    paths:
+      - 'database/**'
+      - 'radist_collector/**'
+      - 'amocrm_collector/**'
+      - 'onlinepbx_collector/**'
+      - 'math_layer/**'
+      - '.github/workflows/p0-04-isolated.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local_fixture_only
+          POSTGRES_DB: p004_fixture
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d p004_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: local_fixture_only
+      PGDATABASE: p004_fixture
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r amocrm_collector/requirements.txt pytest==8.3.5
+      - name: Load schema and grants
+        run: |
+          set -e
+          for file in database/tests/p0_01_metadata_schema.sql database/tests/p0_01_metadata_environment.sql database/tests/p0_01_metadata_analytics_rpc.sql database/tests/p0_01_metadata_registry.sql database/migrations/20261211_p0_01_contain_client_table_access.sql radist_collector/schema.sql; do
+            psql -v ON_ERROR_STOP=1 -f "$file"
+          done
+          psql -v ON_ERROR_STOP=1 -c 'ALTER TABLE analytics.fact_sales_events ENABLE ROW LEVEL SECURITY; ALTER TABLE analytics.fact_sale_services ENABLE ROW LEVEL SECURITY; ALTER TABLE analytics.mart_sales_daily ENABLE ROW LEVEL SECURITY; ALTER TABLE analytics.sales_publication_state ENABLE ROW LEVEL SECURITY;'
+          psql -v ON_ERROR_STOP=1 -f database/drafts/p0-04-application-roles.sql
+          psql -v ON_ERROR_STOP=1 -f database/drafts/p0-04-history-guard.sql
+          psql -v ON_ERROR_STOP=1 -f database/drafts/p0-04-reconcile-record-id.sql
+      - run: psql -v ON_ERROR_STOP=1 -f database/tests/p0-04-roles.sql
+      - run: python -m pytest -q amocrm_collector/tests radist_collector/tests math_layer/tests

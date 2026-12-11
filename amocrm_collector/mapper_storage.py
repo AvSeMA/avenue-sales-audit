@@ -666,17 +666,7 @@ class AmoCRMMapperStore:
             self.identity_registry.setdefault(int(section_id), set()).add(int(registry_id))
             self.identity_registry_fields[(int(section_id), str(field_number))] = int(registry_id)
 
-        # Preserve the already populated typed sections while adopting their
-        # pre-existing record IDs into source_records. Advance its existing
-        # sequence first so newly allocated IDs cannot collide with those rows.
-        from psycopg import sql
-        maxima = [sql.SQL("COALESCE((SELECT MAX(record_id) FROM public.{}),0)").format(sql.Identifier(t))
-                  for t in sorted(tables)]
-        maxima.append(sql.SQL("COALESCE((SELECT MAX(record_id) FROM public.source_records),0)"))
-        self.conn.execute(
-            sql.SQL("SELECT setval(pg_get_serial_sequence('public.source_records','record_id'), GREATEST({}), true)")
-                .format(sql.SQL(",").join(maxima))
-        )
+        # Sequence reconciliation is an owner-only deployment step.
         self.conn.commit()
 
     def _coerce(self, table: str, column: str, value: Any) -> Any:

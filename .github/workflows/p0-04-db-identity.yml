@@ -1,0 +1,44 @@
+name: P0-04 database identity diagnostic
+on:
+  workflow_dispatch:
+  push:
+    branches: [p0-04-access-diagnostics]
+    paths: [.github/workflows/p0-04-db-identity.yml]
+permissions:
+  contents: read
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'psycopg[binary]==3.2.12'
+      - name: Read database identity only
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          python - <<'PY'
+          import os, re, sys
+          import psycopg
+          from urllib.parse import urlparse, unquote
+          dsn = os.environ.get("DATABASE_URL", "")
+          try:
+              u = urlparse(dsn)
+              if "yhiigmcaejbkeqprzyvi" not in f"{u.hostname or ''} {unquote(u.username or '')}":
+                  sys.exit("Target project not confirmed")
+              with psycopg.connect(dsn, connect_timeout=10) as conn:
+                  conn.read_only = True
+                  with conn.cursor() as cur:
+                      cur.execute("SELECT current_user, session_user")
+                      row = cur.fetchone()
+                      if not row or not all(re.fullmatch(r"[a-zA-Z0-9_]+", v) for v in row):
+                          sys.exit("Unexpected identity format")
+                      print("current_user|session_user:", "|".join(row))
+          except psycopg.Error as exc:
+              print("Database diagnostic failed:", type(exc).__name__)
+              sys.exit(1)
+          except Exception:
+              sys.exit("Database diagnostic failed")
+          PY
