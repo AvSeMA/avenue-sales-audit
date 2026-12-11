@@ -33,6 +33,7 @@ from .sales_dashboard import (
     SalesService,
     SalesStageEvent,
     compute_sales_dashboard,
+    compute_sales_dashboard_from_supabase,
 )
 
 __all__ = [
@@ -66,6 +67,7 @@ __all__ = [
     "SalesService",
     "SalesStageEvent",
     "compute_sales_dashboard",
+    "compute_sales_dashboard_from_supabase",
     "build_snapshot",
     "input_fingerprint",
 ]
