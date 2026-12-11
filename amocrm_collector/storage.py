@@ -15,8 +15,8 @@ class PostgresStore:
     objects or private mapper tables.
     """
 
-    def __init__(self, database_url: str, schema: str = "public"):
-        self.store = AmoCRMMapperStore(database_url, schema=schema)
+    def __init__(self, database_url: str, schema: str = "public", *, fill_missing: bool = False):
+        self.store = AmoCRMMapperStore(database_url, schema=schema, fill_missing=fill_missing)
         self.conn = self.store.conn
 
     def close(self) -> None:
@@ -49,3 +49,4 @@ class PostgresStore:
 
     def upsert_page(self, entity_type: str, rows: list[dict[str, Any]]) -> int:
         return self.store.upsert_page(entity_type, rows)
+
