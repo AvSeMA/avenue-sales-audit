@@ -153,3 +153,14 @@ Initial attempts exposed only fixture gaps: empty-table `setval(0)` in amoCRM an
 ### Residual blocker / next action
 
 BLOCKED for strict "full production parity" and production rollout: restore missing constraints/triggers/indexes and Supabase-managed API context to a disposable environment without customer rows; test source import and complete flows with mocked external services and authenticated dashboard HTTP routes. Approve rollout separately after that evidence. No external paid calls or production migration have been run.
+
+### Extended coverage of all four analytics RPC
+
+[GitHub Actions run 48794419724](https://github.com/AvSeMA/avenue-sales-audit/actions/runs/48794419724) completed **SUCCESS** using the same isolated PostgreSQL 17 metadata-shaped fixture with manufactured data only. It exercised:
+- `get_sales_dashboard_v1(jsonb)`: initial `blocked_missing_history` result, later `ready` after publication;
+- `get_sales_deals_v1(jsonb, integer, integer)`: callable, no historical rows;
+- `refresh_sales_daily(date, date)`: generated exactly one daily aggregate from a fake verified sales event;
+- `publish_sales_v1(date, date, bigint, boolean)`: published version 1 for the fake event.
+- Verified `anon` and `authenticated` cannot execute any of these four functions.
+
+Log: `PASS all four real analytics RPC (read, refresh, publish) under service_role`. This expands SQL function coverage but does not cover Next.js user authentication over HTTP or production triggers/constraints. No production changes were made.
