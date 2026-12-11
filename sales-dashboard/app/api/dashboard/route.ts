@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAnalyticsClient, getAuthenticatedUser } from "@/lib/supabase-server";
 
+import { salesScope, scopeDashboard } from "@/lib/sales-access.mjs";
+
 export const dynamic = "force-dynamic";
 
 function samaraToday() {
@@ -12,7 +14,8 @@ function validDate(value: string | null): value is string {
 }
 
 export async function GET(request: NextRequest) {
-  if (!await getAuthenticatedUser()) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const user = await getAuthenticatedUser();
+  if (!user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const params = request.nextUrl.searchParams;
   const today = samaraToday();
   const fallbackFrom = new Date(`${today}T00:00:00Z`);
@@ -27,8 +30,11 @@ export async function GET(request: NextRequest) {
     const value = params.get(key);
     if (value) filters[key] = value;
   }
+  const scope = salesScope(user, filters.manager_id);
+  if (!scope) return NextResponse.json({ error: "forbidden" }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  if (scope.managerId) filters.manager_id = scope.managerId;
   const supabase = getAnalyticsClient();
   const { data, error } = await supabase.rpc("get_sales_dashboard_v1", { p_filters: filters });
   if (error) return NextResponse.json({ error: "Не удалось получить аналитические данные" }, { status: 503, headers: { "Cache-Control": "private, no-store" } });
-  return NextResponse.json(data, { headers: { "Cache-Control": "private, no-store" } });
+  return NextResponse.json(scopeDashboard(data, scope), { headers: { "Cache-Control": "private, no-store" } });
 }
