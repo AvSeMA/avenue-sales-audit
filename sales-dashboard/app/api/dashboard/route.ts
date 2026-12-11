@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAnalyticsClient, getAuthenticatedUser } from "@/lib/supabase-server";
+import { getAuthenticatedAnalyticsClient } from "@/lib/supabase-server";
 
-import { salesScope, scopeDashboard } from "@/lib/sales-access.mjs";
 
 export const dynamic = "force-dynamic";
 
@@ -14,8 +13,8 @@ function validDate(value: string | null): value is string {
 }
 
 export async function GET(request: NextRequest) {
-  const user = await getAuthenticatedUser();
-  if (!user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const supabase = await getAuthenticatedAnalyticsClient();
+  if (!supabase) return NextResponse.json({ error: "unauthorized" }, { status: 401, headers: { "Cache-Control": "private, no-store" } });
   const params = request.nextUrl.searchParams;
   const allowed = new Set(["date_from", "date_to", "event_type", "manager_id", "primary_service_id", "additional_service_id", "service_direction_id", "premises_type_id", "source_id", "sales_direction"]);
   for (const [key, value] of params) {
@@ -39,11 +38,11 @@ export async function GET(request: NextRequest) {
     const value = params.get(key);
     if (value) filters[key] = value;
   }
-  const scope = salesScope(user, filters.manager_id);
-  if (!scope) return NextResponse.json({ error: "forbidden" }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
-  if (scope.managerId) filters.manager_id = scope.managerId;
-  const supabase = getAnalyticsClient();
-  const { data, error } = await supabase.rpc("get_sales_dashboard_v1", { p_filters: filters });
-  if (error) return NextResponse.json({ error: "Не удалось получить аналитические данные" }, { status: 503, headers: { "Cache-Control": "private, no-store" } });
-  return NextResponse.json(scopeDashboard(data, scope), { headers: { "Cache-Control": "private, no-store" } });
+  const { data, error } = await supabase.rpc("get_sales_dashboard_scoped_v1", { p_filters: filters });
+  if (error) {
+    const status = error.code === "42501" ? 403 : ["22023", "22007", "22008"].includes(error.code) ? 400 : 503;
+    return NextResponse.json({ error: status === 403 ? "forbidden" : status === 400 ? "invalid filters" : "analytics unavailable" },
+      { status, headers: { "Cache-Control": "private, no-store" } });
+  }
+  return NextResponse.json(data, { headers: { "Cache-Control": "private, no-store" } });
 }
