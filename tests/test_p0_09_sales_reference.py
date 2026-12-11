@@ -32,3 +32,49 @@ class SalesReferenceTest(unittest.TestCase):
                     self.assertAlmostEqual(Decimal(result.value), Decimal(expected), places=20)
         self.assertEqual(actual[10].value, Decimal("300.30"))
         self.assertTrue(all(f.responsible_id == "historical" for f in compute_sales_dashboard(deals, period).event_facts))
+
+    def test_boundaries_and_first_attainment(self):
+        from datetime import timedelta
+        period = Period.for_samara_dates(date(2026, 3, 2), date(2026, 3, 2))
+        start, end = period.start, period.end
+        def deal(id, events, pipeline="379278"):
+            return SalesDeal(id, pipeline, start, "creator", "0.10", events=tuple(events),
+                services_at_first_won=(SalesService("chemical", "primary"),),
+                service_snapshot_complete=True, area_m2_at_first_won="0")
+        a = deal("a", [SalesStageEvent("won", start, "first"), SalesStageEvent("won", start+timedelta(hours=1), "later")])
+        b = deal("b", [SalesStageEvent("won", start-timedelta(seconds=1), "prior"), SalesStageEvent("won", start, "later")])
+        c = deal("c", [SalesStageEvent("won", end, "outside")])
+        d = deal("d", [SalesStageEvent("won", start, "wrong_pipeline")], "other")
+        result = compute_sales_dashboard([a,a,b,c,d], period)
+        self.assertEqual(result.metrics[9].value, 1)
+        self.assertEqual(result.metrics[10].value, Decimal("0.10"))
+        self.assertIsNone(result.metrics[23].value)
+        self.assertEqual([f.responsible_id for f in result.event_facts if f.event_type=="won"], ["first"])
+
+    def test_missing_budget_and_duplicate_services(self):
+        period = Period.for_samara_dates(date(2026, 3, 2), date(2026, 3, 2))
+        at = period.start
+        extra = SalesService("extra", "additional", "0.10", "line1")
+        deal = SalesDeal("a", "379278", at, "creator", None,
+            events=(SalesStageEvent("won", at, "historical"),),
+            services_at_first_won=(SalesService("clean","primary"),extra,extra),
+            service_snapshot_complete=True, area_m2_at_first_won=None)
+        result = compute_sales_dashboard([deal], period).metrics
+        self.assertEqual(result[10].status, "incomplete")
+        self.assertIsNone(result[11].value)
+        self.assertEqual(result[24].value, 1)
+        self.assertEqual(result[25].value, 1)
+        self.assertEqual(result[27].value, Decimal("0.10"))
+        self.assertIsNone(result[34].value)
+        self.assertIsNone(result[14].value)
+        self.assertEqual(result[14].status, "unavailable")
+
+    def test_incomplete_history_and_coverage(self):
+        period = Period.for_samara_dates(date(2026, 3, 2), date(2026, 3, 2))
+        deal = SalesDeal("a","379278",period.start,"creator","0",
+            events=(SalesStageEvent("won",period.start,"historical"),),history_complete=False)
+        result = compute_sales_dashboard([deal],period).metrics
+        self.assertEqual(result[9].status,"incomplete")
+        self.assertIsNone(result[9].value)
+        before = Period.for_samara_dates(date(2025,12,30),date(2025,12,31))
+        self.assertTrue(all(m.status=="unavailable" for m in compute_sales_dashboard([],before).metrics.values()))
