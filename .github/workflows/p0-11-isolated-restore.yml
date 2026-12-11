@@ -91,9 +91,10 @@ jobs:
             FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE n.nspname IN (""" + schema_list + """) AND c.relkind IN ('r','p','v','m','S')
           ), cols AS (
-            SELECT n.nspname,c.relname,a.attnum,a.attname,format_type(a.atttypid,a.atttypmod) typ,
-                   a.attnotnull,a.attidentity,a.attgenerated
+            SELECT n.nspname,c.relname,row_number() OVER (PARTITION BY n.nspname,c.relname ORDER BY a.attnum) AS attnum,a.attname,format_type(a.atttypid,a.atttypmod) typ,
+                   a.attnotnull,a.attidentity,a.attgenerated,pg_get_expr(ad.adbin,ad.adrelid) AS default_expr
             FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+            LEFT JOIN pg_attrdef ad ON ad.adrelid=a.attrelid AND ad.adnum=a.attnum
             WHERE n.nspname IN (""" + schema_list + """) AND c.relkind IN ('r','p','v','m') AND a.attnum>0 AND NOT a.attisdropped
           ), cons AS (
             SELECT n.nspname,c.relname,k.conname,pg_get_constraintdef(k.oid,true) AS def
@@ -235,10 +236,19 @@ jobs:
                           actual=json.loads(target_sql(table_query(schema,table)+';',log))
                           if actual!=expected:
                               raise RuntimeError('row_count_or_content_mismatch')
+                      print('PASS: restored tables with exact counts and content digests:',len(source_manifest))
                       actual_catalog=json.loads(target_sql(catalog_query+';',log))
                       differences=[k for k in source_catalog if source_catalog[k]!=actual_catalog.get(k)]
                       if differences:
                           print('Catalog mismatch categories:',','.join(differences))
+                          if 'columns' in differences:
+                              source_cols={(x['nspname'],x['relname'],x['attname']):x for x in source_catalog['columns']}
+                              target_cols={(x['nspname'],x['relname'],x['attname']):x for x in actual_catalog['columns']}
+                              mismatches=[k for k in sorted(set(source_cols)|set(target_cols)) if source_cols.get(k)!=target_cols.get(k)]
+                              print('Column mismatch count:',len(mismatches))
+                              for k in mismatches[:8]:
+                                  a,b=source_cols.get(k,{}),target_cols.get(k,{})
+                                  print('Column metadata mismatch:', '.'.join(k), ','.join(sorted(x for x in set(a)|set(b) if a.get(x)!=b.get(x))))
                           raise RuntimeError('catalog_mismatch')
                       # The source event trigger is database-wide, not a schema-filtered dump object.
                       target_sql("CREATE EVENT TRIGGER p0_protect_new_tables ON ddl_command_end WHEN TAG IN ('CREATE TABLE','CREATE TABLE AS','SELECT INTO','ALTER TABLE') EXECUTE FUNCTION public.p0_protect_new_tables();",log)
