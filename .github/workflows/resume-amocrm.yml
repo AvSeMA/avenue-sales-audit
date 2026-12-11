@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       start_date:
-        description: Inclusive created_at date in Europe/Samara (YYYY-MM-DD)
+        description: Inclusive created_at date in Europe/Samara (not earlier than 2026-11-01)
         required: true
         type: string
         default: '2026-11-01'
@@ -25,12 +25,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Extract collector package
-        run: unzip -q amocrm_collector_v0.18.zip -d recovery
-      - name: Install dependencies and test collector
+      - name: Install dependencies and validate source package
         run: |
-          python -m pip install -r recovery/amocrm_collector/requirements.txt pytest
-          PYTHONPATH=recovery python -m pytest -q recovery/amocrm_collector/tests
+          python -m pip install -r amocrm_collector/requirements.txt pytest
+          PYTHONPATH=. python -m pytest -q amocrm_collector/tests
       - name: Require amoCRM and database secrets
         env:
           AMOCRM_ACCESS_TOKEN: ${{ secrets.AMOCRM_ACCESS_TOKEN }}
@@ -38,25 +36,21 @@ jobs:
         run: |
           test -n "$AMOCRM_ACCESS_TOKEN" || { echo "Missing AMOCRM_ACCESS_TOKEN secret"; exit 1; }
           test -n "$DATABASE_URL" || { echo "Missing DATABASE_URL or DATABASE_SESSION_POOLER secret"; exit 1; }
-      - name: Validate start date
+      - name: Validate target date and Supabase project
         env:
           START_DATE: ${{ inputs.start_date }}
-        run: |
-          PYTHONPATH=recovery python -c 'import os; from amocrm_collector.date_scope import start_timestamp; print(start_timestamp(os.environ["START_DATE"]))'
-      - name: Validate target Supabase project
-        env:
           DATABASE_URL: ${{ secrets.DATABASE_URL || secrets.DATABASE_SESSION_POOLER }}
         run: |
+          PYTHONPATH=. python -c 'import os; from amocrm_collector.date_scope import start_timestamp; d=os.environ["START_DATE"]; assert d >= "2026-11-01", "start_date cannot be earlier than 2026-11-01"; print(start_timestamp(d))'
           python - <<'PY'
           import os
           from urllib.parse import unquote, urlparse
           url = urlparse(os.environ.get("DATABASE_URL", ""))
           identity = f"{url.hostname or ''} {unquote(url.username or '')}"
           if "yhiigmcaejbkeqprzyvi" not in identity:
-              raise SystemExit("DATABASE_URL не подтверждает проект yhiigmcaejbkeqprzyvi; продолжение отменено")
+              raise SystemExit("DATABASE_URL не подтверждает проект yhiigmcaejbkeqprzyvi; продолжение отменено до подключения к БД")
           PY
-      - name: Resume only the failed talks stage
-        working-directory: recovery
+      - name: Resume only the talks stage
         env:
           AMOCRM_BASE_URL: ${{ secrets.AMOCRM_BASE_URL || 'https://avenue1.amocrm.ru' }}
           AMOCRM_ACCESS_TOKEN: ${{ secrets.AMOCRM_ACCESS_TOKEN }}
