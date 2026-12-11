@@ -1,0 +1,53 @@
+name: AI classifier source preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_date:
+        description: First day in Europe/Samara (YYYY-MM-DD)
+        required: true
+        type: string
+        default: '2026-12-01'
+      to_date:
+        description: Last day in Europe/Samara (YYYY-MM-DD)
+        required: true
+        type: string
+        default: '2026-12-11'
+
+permissions:
+  contents: read
+
+jobs:
+  source-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install classifier dependencies
+        run: python -m pip install -r ai_classifier/requirements.txt
+      - name: Require production database secret
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL || secrets.DATABASE_SESSION_POOLER }}
+        run: |
+          test -n "$DATABASE_URL" || { echo "Missing DATABASE_URL or DATABASE_SESSION_POOLER secret"; exit 1; }
+          python - <<'PY'
+          import os
+          from urllib.parse import urlparse
+          host = urlparse(os.environ["DATABASE_URL"]).hostname or ""
+          if "yhiigmcaejbkeqprzyvi" not in host:
+              raise SystemExit("DATABASE_URL does not target the approved avenue-sales-audit project")
+          PY
+      - name: Validate requested Samara dates
+        env:
+          PREFLIGHT_FROM_DATE: ${{ inputs.from_date }}
+          PREFLIGHT_TO_DATE: ${{ inputs.to_date }}
+        run: python -c 'from datetime import date; import os; a=date.fromisoformat(os.environ["PREFLIGHT_FROM_DATE"]); b=date.fromisoformat(os.environ["PREFLIGHT_TO_DATE"]); assert b >= a'
+      - name: Read-only mapping and section 30 preflight
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL || secrets.DATABASE_SESSION_POOLER }}
+          PREFLIGHT_FROM_DATE: ${{ inputs.from_date }}
+          PREFLIGHT_TO_DATE: ${{ inputs.to_date }}
+        run: python -m ai_classifier.preflight
