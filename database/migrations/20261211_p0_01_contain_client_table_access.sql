@@ -1,6 +1,7 @@
--- P0-01 containment; DO NOT apply to production until role/staging review and owner approval.
--- Snapshot 2026-12-11: 54 tables in public/analytics; 53 missing RLS.
--- PostgreSQL TRUNCATE bypasses RLS; column ACLs survive table-level REVOKE.
+-- P0-01 containment; DO NOT apply to production until owner approval and rollout checks.
+-- Production snapshot 2026-12-11: 54 tables in public/analytics; 53 missing RLS.
+-- Public tables carry client TRUNCATE/REFERENCES/TRIGGER/MAINTAIN grants; RLS does not protect TRUNCATE.
+-- Also close current and future public-schema grants for server-only service_role and client roles.
 BEGIN;
 DO $$
 DECLARE
@@ -8,6 +9,8 @@ DECLARE
   disabled_count integer;
   item record;
   col record;
+  seq record;
+  creator_role text;
 BEGIN
   SELECT count(*), count(*) FILTER (WHERE NOT c.relrowsecurity)
     INTO actual_count, disabled_count
@@ -18,6 +21,10 @@ BEGIN
       actual_count, disabled_count;
   END IF;
 
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='supabase_admin') THEN
+    RAISE EXCEPTION 'P0-01 prerequisite missing: expected role supabase_admin';
+  END IF;
+
   FOR item IN
     SELECT n.nspname AS schema_name, c.relname AS table_name,
            c.oid AS table_oid, c.relrowsecurity
@@ -25,11 +32,19 @@ BEGIN
     WHERE c.relkind IN ('r','p') AND n.nspname IN ('public','analytics')
     ORDER BY n.nspname, c.relname
   LOOP
-    EXECUTE format('REVOKE ALL PRIVILEGES ON TABLE %I.%I FROM anon, authenticated, PUBLIC',
-      item.schema_name, item.table_name);
+    EXECUTE format(
+      'REVOKE ALL PRIVILEGES ON TABLE %I.%I FROM anon, authenticated, PUBLIC',
+      item.schema_name, item.table_name
+    );
 
-    -- PostgreSQL treats table-level and column-level ACLs separately.
-    -- In production 1,434 REFERENCES column grants per client role were found.
+    -- The application uses service_role only for the analytics schema.
+    -- Collectors connect as postgres; remove unnecessary service_role access to public tables.
+    IF item.schema_name = 'public' THEN
+      EXECUTE format('REVOKE ALL PRIVILEGES ON TABLE %I.%I FROM service_role',
+        item.schema_name, item.table_name);
+    END IF;
+
+    -- Revoke any explicit column ACLs as well; table-level REVOKE alone does not clear them.
     FOR col IN
       SELECT attname
       FROM pg_attribute
@@ -39,12 +54,45 @@ BEGIN
         'REVOKE SELECT (%1$I), INSERT (%1$I), UPDATE (%1$I), REFERENCES (%1$I) ON TABLE %2$I.%3$I FROM anon, authenticated, PUBLIC',
         col.attname, item.schema_name, item.table_name
       );
+      IF item.schema_name = 'public' THEN
+        EXECUTE format(
+          'REVOKE SELECT (%1$I), INSERT (%1$I), UPDATE (%1$I), REFERENCES (%1$I) ON TABLE %2$I.%3$I FROM service_role',
+          col.attname, item.schema_name, item.table_name
+        );
+      END IF;
     END LOOP;
 
     IF NOT item.relrowsecurity THEN
       EXECUTE format('ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY',
         item.schema_name, item.table_name);
     END IF;
+  END LOOP;
+
+  -- Existing public sequences are server-internal. Keep analytics sequence grants unchanged.
+  FOR seq IN
+    SELECT n.nspname AS schema_name, c.relname AS sequence_name
+    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE c.relkind='S' AND n.nspname='public'
+  LOOP
+    EXECUTE format('REVOKE ALL PRIVILEGES ON SEQUENCE %I.%I FROM anon, authenticated, service_role, PUBLIC',
+      seq.schema_name, seq.sequence_name);
+  END LOOP;
+
+  -- Supabase has default ACL entries for both postgres and supabase_admin in public.
+  -- Harden future objects too; future server access must be granted explicitly per object.
+  FOREACH creator_role IN ARRAY ARRAY['postgres','supabase_admin'] LOOP
+    EXECUTE format(
+      'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL PRIVILEGES ON TABLES FROM anon, authenticated, service_role, PUBLIC',
+      creator_role
+    );
+    EXECUTE format(
+      'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL PRIVILEGES ON SEQUENCES FROM anon, authenticated, service_role, PUBLIC',
+      creator_role
+    );
+    EXECUTE format(
+      'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated, service_role, PUBLIC',
+      creator_role
+    );
   END LOOP;
 END $$;
 COMMIT;
