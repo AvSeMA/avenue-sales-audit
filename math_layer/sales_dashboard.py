@@ -675,3 +675,14 @@ def compute_sales_dashboard(
             )
     return SalesDashboardResult(metrics, all_facts, primary_rows, additional_rows, trend, grain, SALES_COVERAGE_START)
 
+
+def compute_sales_dashboard_from_supabase(period: Period, **adapter_options: Any) -> SalesDashboardResult:
+    """Load approved amoCRM sources from Supabase, then run the pure calculator.
+
+    The adapter is imported lazily so ``compute_sales_dashboard`` remains a
+    dependency-free, deterministic function for offline calculations.
+    """
+    from .sales_data_adapter import compute_sales_dashboard_from_supabase as load_and_compute
+
+    return load_and_compute(period, **adapter_options)
+
