@@ -7,7 +7,7 @@ import { createHmac } from "node:crypto";
 test("real Next HTTP login and analytics authorization against loopback Auth/RPC", async ({ playwright }) => {
   expect(process.env.SUPABASE_URL).toBe("http://127.0.0.1:54321");
   expect(process.env.SUPABASE_ANON_KEY).toBe("synthetic-anon-only");
-  expect(process.env.SUPABASE_SERVICE_ROLE_KEY).toBe("synthetic-server-only");
+  // The app must use end-user JWTs even when a server-key canary exists.
   const manager = { enabled: true, role: "manager", manager_id: "A" };
   const roles = [
     { name: "admin", app: { enabled: true, role: "admin" }, user: {} },
@@ -53,18 +53,29 @@ test("real Next HTTP login and analytics authorization against loopback Auth/RPC
         return user ? json(res, 200, user) : json(res, 401, { message: "Invalid session" });
       }
       if (url.pathname.startsWith("/rest/v1/rpc/")) {
-        if (bearer !== "synthetic-server-only" || req.headers["content-profile"] !== "analytics")
-          return json(res, 403, { message: "Unexpected RPC credential or schema" });
+        const session = sessions.get(bearer);
+        if (!session || req.headers["content-profile"] !== "public")
+          return json(res, 403, { code: "42501", message: "Expected end-user token and public schema" });
+        const identity = String(session.email).split("@")[0];
+        // Model the database-owned entitlement mapping, independent of user_metadata.
+        if (identity !== "admin" && identity !== "manager")
+          return json(res, 403, { code: "42501", message: "sales access denied" });
         const input = await body(req);
-        const filters = input.p_filters || {};
+        const filters = { ...(input.p_filters || {}) };
+        if (identity === "manager") {
+          if (filters.manager_id && filters.manager_id !== "A")
+            return json(res, 403, { code: "42501", message: "manager scope denied" });
+          filters.manager_id = "A";
+        }
         calls.push({ endpoint: url.pathname, filters });
         const rows = [{ manager_id: "A", deal_id: "A-1" }, { manager_id: "B", deal_id: "B-1" }]
           .filter(row => !filters.manager_id || row.manager_id === filters.manager_id);
-        if (url.pathname.endsWith("/get_sales_deals_v1"))
-          return json(res, 200, rows.map(row => ({ ...row, total_count: rows.length })));
-        if (url.pathname.endsWith("/get_sales_dashboard_v1"))
+        if (url.pathname.endsWith("/get_sales_deals_scoped_v1"))
+          return json(res, 200, { rows: rows.map(row => ({ ...row, total_count: rows.length })), total_count: rows.length, available: true, status: "ready" });
+        if (url.pathname.endsWith("/get_sales_dashboard_scoped_v1"))
           return json(res, 200, { status: "ready", metrics: { deals_count: rows.length },
-            source_event_count: 2, managers: rows, filter_options: { managers: [{ id: "A" }, { id: "B" }], sources: [{ id: "global" }] } });
+            source_event_count: identity === "manager" ? null : 2, managers: rows,
+            filter_options: { managers: (identity === "manager" ? ["A"] : ["A", "B"]).map(id => ({ id })), sources: identity === "manager" ? [] : [{ id: "global" }] } });
       }
       return json(res, 404, { message: "Unknown fixture endpoint" });
     } catch { return json(res, 500, { message: "Fixture error" }); }
