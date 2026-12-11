@@ -1,0 +1,73 @@
+name: P0-07 isolated staging tests
+on:
+  push:
+    branches: [p0-07-sales-facts]
+permissions:
+  contents: read
+jobs:
+  staging:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: local_test_only
+          POSTGRES_DB: staging_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: local_test_only
+      PGHOST: localhost
+      PGUSER: postgres
+      PGDATABASE: staging_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p 'test_sales_fact_staging.py' -v
+      - run: python -m unittest discover -s tests -p 'test_sales_history_coverage.py' -v
+      - run: python -m unittest discover -s tests -p 'test_sales_owner_reconstruction.py' -v
+      - run: |
+          psql -v ON_ERROR_STOP=1 -c 'CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;'
+          psql -v ON_ERROR_STOP=1 -f database/staging/p0_07_sales_fact_batches.sql
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='analytics.sales_fact_staging_batches'::regclass) THEN
+              RAISE EXCEPTION 'RLS missing';
+            END IF;
+            IF has_table_privilege('anon','analytics.sales_fact_staging_batches','SELECT,INSERT,UPDATE,DELETE')
+              OR has_table_privilege('authenticated','analytics.sales_fact_staging_batches','SELECT,INSERT,UPDATE,DELETE')
+              OR has_table_privilege('service_role','analytics.sales_fact_staging_batches','SELECT,INSERT,UPDATE,DELETE') THEN
+              RAISE EXCEPTION 'unexpected API role privilege';
+            END IF;
+          END $$;
+          INSERT INTO analytics.sales_fact_staging_batches(data_version,digest,payload)
+          VALUES (1,repeat('a',64),'{"events":[],"services":[],"coverage":{"published":false}}');
+          INSERT INTO analytics.sales_fact_staging_batches(data_version,digest,payload)
+          VALUES (1,repeat('a',64),'{"events":[],"services":[],"coverage":{"published":false}}')
+          ON CONFLICT(data_version) DO NOTHING;
+          DO $$ BEGIN
+            IF (SELECT count(*) FROM analytics.sales_fact_staging_batches) <> 1 THEN
+              RAISE EXCEPTION 'duplicate batch';
+            END IF;
+          END $$;
+          SQL
+      - run: python -m pip install psycopg[binary]==3.2.9
+      - run: python -m unittest discover -s tests -p 'test_sales_fact_writer_pg.py' -v
+        env:
+          P0_07_ISOLATED_PG: '1'
+      - run: python -m unittest discover -s tests -p 'test_sales_fact_dimensions.py' -v
+      - run: python -m unittest discover -s tests -p 'test_sales_missing_history_e2e.py' -v
+      - run: |
+          psql -v ON_ERROR_STOP=1 -f tests/fixtures/p0_07_final_schema.sql
+          psql -v ON_ERROR_STOP=1 -f database/staging/p0_07_versioned_fact_grain.sql
+      - run: python -m unittest discover -s tests -p 'test_sales_final_writer_pg.py' -v
+        env:
+          P0_07_ISOLATED_PG: '1'
