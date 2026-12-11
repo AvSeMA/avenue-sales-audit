@@ -41,3 +41,8 @@ CREATE TABLE IF NOT EXISTS radist_raw.sync_runs (
   records_seen bigint NOT NULL DEFAULT 0,
   details jsonb NOT NULL DEFAULT '{}'::jsonb
 );
+
+-- Owner-only upgrade for legacy installations; never run from a collector.
+ALTER TABLE radist_raw.checkpoints ADD COLUMN IF NOT EXISTS latest_time timestamptz;
+ALTER TABLE radist_raw.checkpoints ADD COLUMN IF NOT EXISTS lower_bound timestamptz;
+ALTER TABLE radist_raw.checkpoints ADD COLUMN IF NOT EXISTS baseline_time timestamptz;
