@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Card, Metric, Text } from "@tremor/react";
 import { DEMO_SALES_DATA, DEMO_SALES_DETAILS } from "@/lib/demo-data";
 
@@ -58,18 +58,26 @@ export default function Dashboard({ demo }: { demo: boolean }) {
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailRows, setDetailRows] = useState<Row[]>([]);
   const [detailCount, setDetailCount] = useState(0);
+  const [dataQuery, setDataQuery] = useState("");
+  const loadSequence = useRef(0);
+  const detailSequence = useRef(0);
 
   const query = useMemo(() => new URLSearchParams(Object.entries(filters).filter(([, v]) => v !== "")).toString(), [filters]);
   async function load() {
+    const sequence = ++loadSequence.current;
+    ++detailSequence.current;
+    setDetailOpen(false);
     setLoading(true); setError("");
     try {
       const response = await fetch(`/api/dashboard?${query}`, { cache: "no-store" });
       if (response.status === 401) { window.location.assign("/login"); return; }
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Ошибка запроса");
+      if (sequence !== loadSequence.current) return;
       setData(payload);
-    } catch (e) { setError(e instanceof Error ? e.message : "Ошибка запроса"); }
-    finally { setLoading(false); }
+      setDataQuery(query);
+    } catch (e) { if (sequence === loadSequence.current) setError(e instanceof Error ? e.message : "Ошибка запроса"); }
+    finally { if (sequence === loadSequence.current) setLoading(false); }
   }
 
   useEffect(() => {
@@ -89,9 +97,15 @@ export default function Dashboard({ demo }: { demo: boolean }) {
       setDetailOpen(true);
       return;
     }
-    const response = await fetch(`/api/details?${query}`, { cache: "no-store" });
+    if (loading || !data?.metrics_available || !Number.isSafeInteger(data.published_version) || data.published_version <= 0 || dataQuery !== query) return;
+    const sequence = ++detailSequence.current;
+    const detailParams = new URLSearchParams(dataQuery);
+    detailParams.set("published_version", String(data.published_version));
+    const response = await fetch(`/api/details?${detailParams}`, { cache: "no-store" });
+    if (sequence !== detailSequence.current) return;
     if (!response.ok) { setError("Не удалось загрузить список сделок"); return; }
     const payload = await response.json();
+    if (sequence !== detailSequence.current || String(payload.published_version) !== String(data.published_version)) return;
     setDetailRows(payload.rows || []); setDetailCount(payload.total_count || 0); setDetailOpen(true);
   }
 
