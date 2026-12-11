@@ -2,7 +2,7 @@
 
 This module is deliberately fail-closed. It never writes to the database and
 will not calculate a dashboard from missing deal keys or an incomplete stage
-history. Keep the Supabase service-role key server-side only.
+history. Use a dedicated restricted PostgreSQL login.
 """
 
 from __future__ import annotations
@@ -10,9 +10,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import urllib.error
-import urllib.parse
-import urllib.request
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
@@ -50,57 +47,46 @@ class SalesSourceSnapshot:
     publication_state: Mapping[str, Any]
 
 
-class SupabaseRestReader:
-    """Small read-only PostgREST client; uses only GET requests."""
+class RestrictedPostgresReader:
+    """Read approved sources in one read-only repeatable-read transaction."""
 
-    def __init__(self, project_url: str, service_role_key: str, *, page_size: int = 1000):
-        if not project_url or not service_role_key:
-            raise ValueError("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required")
-        self.base_url = project_url.rstrip("/")
-        self.key = service_role_key
-        self.page_size = page_size
+    def __init__(self, database_url: str):
+        if not database_url:
+            raise SalesDataUnavailable("MATH_DATABASE_URL is required")
+        import psycopg
+        from psycopg.rows import dict_row
+        self.conn = psycopg.connect(database_url, row_factory=dict_row)
+        try:
+            self.conn.read_only = True
+            self.conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            self.conn.execute("SET LOCAL ROLE avenue_math_reader")
+            role = self.conn.execute("SELECT current_user AS role").fetchone()
+            if role["role"] != "avenue_math_reader":
+                raise SalesDataUnavailable("Unexpected math reader role")
+        except Exception:
+            self.conn.close()
+            raise
 
-    def select(
-        self,
-        table: str,
-        *,
-        schema: str = "public",
-        params: Mapping[str, str] | None = None,
-    ) -> list[dict[str, Any]]:
-        if not re.fullmatch(r"[a-z][a-z0-9_]*", table) or not re.fullmatch(r"[a-z][a-z0-9_]*", schema):
-            raise ValueError("invalid schema or table identifier")
-        all_rows: list[dict[str, Any]] = []
-        offset = 0
-        while True:
-            query = {"select": "*", **(params or {})}
-            url = f"{self.base_url}/rest/v1/{urllib.parse.quote(table)}?{urllib.parse.urlencode(query)}"
-            headers = {
-                "apikey": self.key,
-                "Authorization": f"Bearer {self.key}",
-                "Accept": "application/json",
-                "Accept-Profile": schema,
-                "Range-Unit": "items",
-                "Range": f"{offset}-{offset + self.page_size - 1}",
-            }
-            request = urllib.request.Request(url, headers=headers, method="GET")
-            try:
-                with urllib.request.urlopen(request, timeout=60) as response:
-                    payload = json.loads(response.read().decode("utf-8"))
-            except urllib.error.HTTPError as exc:
-                detail = exc.read().decode("utf-8", errors="replace")[:1200]
-                raise SalesDataUnavailable(f"Supabase GET {schema}.{table} failed ({exc.code}): {detail}") from exc
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-                raise SalesDataUnavailable(f"Supabase GET {schema}.{table} failed: {exc}") from exc
-            if not isinstance(payload, list):
-                raise SalesDataUnavailable(f"Supabase returned a non-list response for {schema}.{table}")
-            all_rows.extend(row for row in payload if isinstance(row, dict))
-            if len(payload) < self.page_size:
-                break
-            offset += len(payload)
-        return all_rows
+    def close(self):
+        self.conn.close()
+
+    def select(self, table, *, schema="public", params=None):
+        from psycopg import sql
+        params = dict(params or {})
+        if schema == "public" and table in TABLES.values():
+            if params != {"order": "record_id.asc"}:
+                raise SalesDataUnavailable("Unsupported source query")
+            query = sql.SQL("SELECT * FROM public.{} ORDER BY record_id").format(sql.Identifier(table))
+        elif schema == "public" and table == "source_records":
+            query = sql.SQL("SELECT record_id,section_id,record_kind,external_record_id,is_deleted FROM public.source_records WHERE section_id IN (2,3) AND record_kind='leads' ORDER BY record_id")
+        elif schema == "analytics" and table == "sales_publication_state":
+            query = sql.SQL("SELECT * FROM analytics.sales_publication_state WHERE state_id=1")
+        else:
+            raise SalesDataUnavailable("Source is not approved for math reader")
+        return self.conn.execute(query).fetchall()
 
 
-def load_sales_source_snapshot(reader: SupabaseRestReader) -> SalesSourceSnapshot:
+def load_sales_source_snapshot(reader: RestrictedPostgresReader) -> SalesSourceSnapshot:
     """Load only the approved amoCRM sources and current publication marker."""
     deals = reader.select(TABLES["deals"], params={"order": "record_id.asc"})
     custom_fields = reader.select(TABLES["custom_fields"], params={"order": "record_id.asc"})
@@ -411,11 +397,12 @@ def compute_sales_dashboard_from_supabase(
     cancelled_mapping_confirmed: bool = False,
 ) -> SalesDashboardResult:
     """Load the current source snapshot and invoke the existing math layer."""
-    db = reader or SupabaseRestReader(
-        os.environ.get("SUPABASE_URL", ""),
-        os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""),
-    )
-    snapshot = load_sales_source_snapshot(db)
+    db = reader or RestrictedPostgresReader(os.environ.get("MATH_DATABASE_URL", ""))
+    try:
+        snapshot = load_sales_source_snapshot(db)
+    finally:
+        if reader is None:
+            db.close()
     normalized = normalize_sales_deals(
         snapshot, stage_event_map=stage_event_map, history_complete=history_complete,
     )
