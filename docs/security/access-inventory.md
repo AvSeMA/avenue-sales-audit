@@ -345,3 +345,7 @@ Owner reported browser failure during the future-period dashboard smoke. Vercel 
 | Connectivity | At 2026-12-11 17:26:38 UTC, project ACTIVE_HEALTHY and read-only SELECT returned connectivity_ok=1. GitHub probe failure is specific to missing usable API credentials in that workflow, not a database outage. |
 
 No production changes. This work item is deferred, not completed.
+
+### Collector production follow-up — P0-01 item 3 (2026-12-11)
+
+Read-only ingestion_runs query after migration cutoff 2026-12-11 16:32:43 UTC returned zero rows. Latest per case-insensitive source: amoCRM 2026-12-10 12:33 UTC failed/cancelled, 0 saved; Radist 2026-12-10 13:35 UTC failed/cancelled, 0 saved; OnlinePBX 2026-12-11 07:52 UTC succeeded, 12 saved; Summari 2026-12-11 08:21 UTC succeeded, 5792 saved. All precede migration. Current main collect-amocrm.yml, collect-radist.yml, collect-onlinepbx.yml and collect-summari.yml use workflow_dispatch only, not cron. amoCRM full from selected date, Radist initial from 2026-11-01 (map_only skips API), OnlinePBX initial or explicit resume point, Summari incremental/full. No workflow dispatch action is available in the GitHub connector. Do not rerun historical full jobs automatically; owner must authorize actual external collection and select bounded inputs, or launch via Actions UI. Verify successful new ingestion_runs entries and workflow logs for all four. Item 3 remains PARTIAL/BLOCKED; synthetic tests do not establish production collector success. No production writes or external collector calls initiated.
