@@ -1,0 +1,39 @@
+name: P0-02 isolated scoped RLS
+on:
+  push:
+    branches: [p0-02-rls-policies]
+    paths: ['database/p0-02/**','database/tests/p0-02-scoped-rls.sql','.github/workflows/p0-02-scoped-rls.yml']
+  pull_request:
+    paths: ['database/p0-02/**','database/tests/p0-02-scoped-rls.sql','.github/workflows/p0-02-scoped-rls.yml']
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local_fixture_only
+          POSTGRES_DB: p002_fixture
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d p002_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: local_fixture_only
+      PGDATABASE: p002_fixture
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load production metadata only
+        run: |
+          set -e
+          for file in database/tests/p0_01_metadata_schema.sql database/tests/p0_01_metadata_environment.sql database/tests/p0_01_metadata_analytics_rpc.sql database/migrations/20261211_p0_01_contain_client_table_access.sql; do
+            psql -v ON_ERROR_STOP=1 -f "$file"
+          done
+      - run: psql -v ON_ERROR_STOP=1 -f database/tests/p0-02-scoped-rls.sql
