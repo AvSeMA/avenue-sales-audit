@@ -1079,7 +1079,13 @@ class AmoCRMMapperStore:
     def upsert_page(self, source_type: str, rows: list[dict[str, Any]]) -> int:
         if not rows:
             return 0
+        minimal = source_type == "contacts_minimal"
+        if minimal:
+            source_type = "contacts"
         saved = 0
+        previous_fill = self.fill_missing
+        if minimal:
+            self.fill_missing = True
         try:
             for raw in rows:
                 result = map_record(source_type, raw)
@@ -1094,6 +1100,9 @@ class AmoCRMMapperStore:
                     if section_id is None:
                         raise RuntimeError(f"Для amoCRM-сущности {logical_entity!r} нет документированной таблицы")
                     values = _doc_values(record, section_id)
+                    if minimal:
+                        from .date_scope import CONTACT_BASE_FIELDS
+                        values = {k: v for k, v in values.items() if k in CONTACT_BASE_FIELDS}
                     if logical_entity == "tasks" and values.get(164) is not None:
                         task_type_name = self._reference_label(14, 256, 257, values[164])
                         if task_type_name is not None:
@@ -1124,7 +1133,7 @@ class AmoCRMMapperStore:
                             self._upsert(10, "contact_chats", str(chat_id), chat_values, raw_contact)
                             saved += 1
                         continue
-                    self._upsert(section_id, logical_entity, record.external_id, values, _raw_for(record))
+                    self._upsert(section_id, logical_entity, record.external_id, values, {} if minimal else _raw_for(record))
                     saved += 1
                     if logical_entity in {"lead_custom_fields", "contact_custom_fields"}:
                         raw_field = _raw_for(record)
@@ -1174,4 +1183,6 @@ class AmoCRMMapperStore:
         except Exception as exc:
             self.conn.rollback()
             raise RuntimeError(f"amoCRM mapping to documented src tables failed: {exc}") from exc
+        finally:
+            self.fill_missing = previous_fill
         return saved
