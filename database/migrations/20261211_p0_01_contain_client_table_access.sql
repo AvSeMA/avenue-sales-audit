@@ -1,4 +1,4 @@
--- P0-01 containment; DO NOT apply to production until owner approval and rollout checks.
+-- P0-01 containment. APPLIED to production on 2026-12-11 as migration 20261211163243; do not re-run manually.
 -- Production snapshot 2026-12-11: 54 tables in public/analytics; 53 missing RLS.
 -- Public tables carry client TRUNCATE/REFERENCES/TRIGGER/MAINTAIN grants; RLS does not protect TRUNCATE.
 -- User tables are postgres-owned; Supabase's separate supabase_admin defaults are platform-managed.
