@@ -96,12 +96,29 @@ with psycopg.connect(url) as conn:
         (json.dumps({"date_from":"2026-12-01","date_to":"2026-12-10","event_type":"won"}),)
     ).fetchone()[0]
     assert rows == 0, rows
+    # Write-capable RPC are exercised only against the synthetic isolated database.
+    conn.execute("""INSERT INTO analytics.fact_sales_events
+        (deal_id,event_type,event_date,data_quality_status,is_inferred_event,current_budget)
+        VALUES ('FAKE-DEAL-1','won','2026-12-05','verified',false,100)""")
+    refreshed = conn.execute(
+        "SELECT analytics.refresh_sales_daily('2026-12-01'::date,'2026-12-10'::date)"
+    ).fetchone()[0]
+    assert refreshed == 1, refreshed
+    published = conn.execute(
+        "SELECT analytics.publish_sales_v1('2026-12-01'::date,'2026-12-10'::date,1,false)"
+    ).fetchone()[0]
+    assert published == 1, published
+    final = conn.execute(
+        "SELECT analytics.get_sales_dashboard_v1(%s::jsonb)",
+        (json.dumps({"date_from":"2026-12-01","date_to":"2026-12-10","event_type":"won"}),)
+    ).fetchone()[0]
+    assert final["status"] == "ready" and final["metrics_available"], final.get("status")
     conn.execute("RESET ROLE")
-print("PASS real analytics dashboard/deals RPC under service_role", flush=True)
+print("PASS all four real analytics RPC (read, refresh, publish) under service_role", flush=True)
 
 with psycopg.connect(url) as conn:
     for role in ("anon","authenticated"):
-        for proc in ("get_sales_dashboard_v1(jsonb)", "get_sales_deals_v1(jsonb,integer,integer)"):
+        for proc in ("get_sales_dashboard_v1(jsonb)", "get_sales_deals_v1(jsonb,integer,integer)", "refresh_sales_daily(date,date)", "publish_sales_v1(date,date,bigint,boolean)"):
             assert conn.execute(
                 "SELECT has_function_privilege(%s,%s,'EXECUTE')",
                 (role,"analytics."+proc)
