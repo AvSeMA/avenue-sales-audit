@@ -54,7 +54,7 @@ jobs:
               raise SystemExit("DATABASE_URL не подтверждает проект yhiigmcaejbkeqprzyvi; продолжение отменено")
           PY
       - name: Resume only the failed talks stage
-          env:
+        env:
           AMOCRM_BASE_URL: ${{ secrets.AMOCRM_BASE_URL || 'https://avenue1.amocrm.ru' }}
           AMOCRM_ACCESS_TOKEN: ${{ secrets.AMOCRM_ACCESS_TOKEN }}
           DATABASE_URL: ${{ secrets.DATABASE_URL || secrets.DATABASE_SESSION_POOLER }}
