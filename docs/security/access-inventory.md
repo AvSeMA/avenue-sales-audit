@@ -1,6 +1,6 @@
 # P0-01: production table access inventory (2026-12-11)
 
-**Status: PARTIAL / BLOCKED for rollout.** Read-only production catalog examined; a non-production migration and SQL regression test prepared in PR. No production DDL was executed.
+**Status: APPLIED / POST-VERIFIED (2026-12-11).** Production migration `p0_01_contain_client_table_access` applied and live catalog checks passed. Residual limitations are listed in the final rollout section.
 
 ## Scope and evidence
 
@@ -210,3 +210,58 @@ The updated PostgreSQL 17 fixtures reproduce the observed public default grants 
 ### Privilege boundary clarification — `supabase_admin`
 
 A further live role check established `supabase_admin.rolsuper=true`, while `postgres.rolsuper=false`, `postgres` is not a member of `supabase_admin`, and the reverse membership is true. Therefore the production migration runner cannot legally alter `supabase_admin`'s default ACLs. The migration now fails closed if any of the 54 application tables are not owned by `postgres`, and only changes defaults for `postgres`. This is not a claim that `supabase_admin` defaults were removed: its platform-managed defaults remain unchanged. Current app tables are all `postgres`-owned; a future table created by `supabase_admin` in `public` would need a separate platform-admin change or an explicit post-create ACL correction.
+
+
+---
+
+## Production rollout result (2026-12-11) — FINAL
+
+This section supersedes earlier pre-rollout statements in this document that the migration was not applied or that owner approval was outstanding.
+
+### Deployment
+- PR [#13](https://github.com/AvSeMA/avenue-sales-audit/pull/13) merged into `main`; merge commit `71d546917dc2c5a85f24c68ce8eb5a34266fc730`.
+- Supabase migration applied successfully: version `20261211163243`, name `p0_01_contain_client_table_access`.
+- No paid Supabase branch was created. No customer data was copied or changed by the migration.
+- Before the actual apply, the exact revised migration plus `database/tests/p0_01_table_access.sql` passed in a rollback-only transaction against the live production catalog. The transaction used `lock_timeout=2s` and `statement_timeout=60s`; all assertions passed and the transaction was rolled back. Follow-up read-only checks confirmed original ACL/RLS state remained unchanged before the actual apply.
+
+### Post-apply live catalog verification
+
+| Check | Result |
+|---|---:|
+| Application tables in public/analytics | 54 |
+| RLS enabled | 54 |
+| RLS disabled | 0 |
+| Non-postgres table owners | 0 |
+| anon effective table privileges (all 8 checked) | 0 |
+| authenticated effective table privileges (all 8 checked) | 0 |
+| service_role public table privileges (all 8 checked) | 0 |
+| service_role CRUD on analytics tables | 4/4 |
+| anon/authenticated public sequence USAGE/SELECT/UPDATE | 0 |
+| service_role public sequence USAGE/SELECT/UPDATE | 0 |
+| service_role analytics sequence USAGE/SELECT | preserved |
+
+The eight checked table privileges were SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER and MAINTAIN. All four analytics RPCs remain SECURITY INVOKER, executable by `service_role`, and not executable by `anon` or `authenticated`.
+
+A read-only dashboard RPC call under `SET ROLE service_role` succeeded and returned `blocked_missing_history` for a future-only date filter. The sales-deals RPC returned no matching records for that filter. No refresh/publish/write RPC was run in production.
+
+The business publication state remains unchanged: `status=blocked_missing_history`, `published_version=0`, `source_event_count=0`. The rollback-only probe objects were absent after rollback.
+
+### RLS and managed roles
+
+Supabase's post-migration security advisor reports 54 `rls_enabled_no_policy` informational findings. This is intentional for the current server-only design: browser roles have no table privileges; `postgres` and `service_role` bypass RLS for their authorized server paths. No permissive client policies were added.
+
+Two Supabase-managed roles, `supabase_read_only_user` and `supabase_etl_admin`, retain SELECT on the 54 tables and have `BYPASSRLS=true`. They were not changed because they are separate platform-managed roles, not the application collector or browser roles. Their credential/configuration lifecycle is outside this migration and should be treated as a separate platform-security review.
+
+### Default-privilege boundary
+
+- New public objects created by `postgres` are hardened: table/sequence grants to `anon`, `authenticated`, `service_role`, and `PUBLIC` are revoked; PostgreSQL's global default function EXECUTE grant to `PUBLIC` is revoked, and public-schema function grants to the API/server roles are revoked.
+- `supabase_admin` default ACLs remain platform-managed and unchanged. The production migration runner `postgres` is not a member of that superuser role and cannot alter those defaults. No current application table or sequence is owned by `supabase_admin`; all 54 tables and all 9 sequences are owned by `postgres`.
+
+### Remaining follow-ups (not blockers for the applied table ACL migration)
+
+1. Confirm the Data API exposed-schema list in Supabase Dashboard; it was not available from the current SQL management connection. The audited application tables are now protected by ACLs and RLS.
+2. Run an authenticated end-to-end HTTP smoke of the deployed Next.js dashboard route; source inspection and direct service_role RPC verification passed, but the deployed browser session path was not exercised.
+3. Separately review the 25 pre-existing mutable-search_path function warnings and the Auth leaked-password-protection warning. They were not introduced or changed by P0-01.
+4. Keep `supabase_admin` platform defaults and the managed ETL/read-only roles under separate review; do not grant them to client applications.
+
+**Final P0-01 status:** APPLIED and POST-VERIFIED for the 54 application tables, public sequences, analytics service-role grants and postgres-owned future defaults. Remaining follow-ups are explicitly scoped above; no claim is made that every Supabase platform setting or deployed HTTP session has been independently tested.
