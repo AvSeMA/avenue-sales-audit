@@ -87,15 +87,7 @@ export function SectionScreen({ id, demo = false }: { id: Exclude<SectionId, "sa
 
     {approvedInbound ? demo ? <DemoInbound mode={mode} stages={stages} /> : <>
       <div className="section-title-row"><div><h2>Путь обращения</h2><p>{mode === "cohort" ? "Группировка по дате первого обращения" : "Группировка по дате каждого достижения этапа"}</p></div><span className="mode-chip">{mode === "cohort" ? "КОГОРТНЫЙ РЕЖИМ" : "РЕЖИМ АКТИВНОСТИ"}</span></div>
-      <article className="card mb-4 flex flex-wrap items-center justify-between gap-4 border-sky-200 bg-gradient-to-r from-sky-50 to-white p-5 md:px-7">
-      <div>
-        <p className="text-xs font-semibold tracking-[0.16em] text-sky-700">ОСНОВНАЯ КОНВЕРСИЯ</p>
-        <h3 className="mt-1 text-base font-semibold text-slate-900">Целевая сделка → успешно реализовано</h3>
-        <p className="mt-1 text-sm text-slate-600">{counts[5].toLocaleString("ru-RU")} из {counts[1].toLocaleString("ru-RU")} целевых сделок · от первого обращения до успеха</p>
-      </div>
-      <strong className="text-4xl font-semibold tracking-tight text-sky-800">{mainConversion === null ? "—" : mainConversion.toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + "%"}</strong>
-    </article>
-    <section className="funnel-grid">{stages.map((stage, index) => <article className="funnel-stage card" key={stage}>
+      <section className="funnel-grid">{stages.map((stage, index) => <article className="funnel-stage card" key={stage}>
         <span className="stage-index">0{index + 1}</span><div className="skeleton-value" /><h3>{stage}</h3>
         <div className="skeleton-line" /><div className="skeleton-line short" />
         {index < stages.length - 1 && <span className="funnel-arrow" aria-hidden="true">›</span>}
@@ -138,6 +130,14 @@ function DemoInbound({ mode, stages }: { mode: "cohort" | "activity"; stages: st
   ];
   return <>
     <div className="section-title-row"><div><h2>Путь обращения</h2><p>{mode === "cohort" ? "По дате первого обращения · пример за последние 30 дней" : "По дате каждого достижения этапа · пример за последние 30 дней"}</p></div><span className="mode-chip">{mode === "cohort" ? "КОГОРТНЫЙ РЕЖИМ" : "РЕЖИМ АКТИВНОСТИ"}</span></div>
+    <article className="card mb-4 flex flex-wrap items-center justify-between gap-4 border-sky-200 bg-gradient-to-r from-sky-50 to-white p-5 md:px-7">
+      <div>
+        <p className="text-xs font-semibold tracking-[0.16em] text-sky-700">ОСНОВНАЯ КОНВЕРСИЯ</p>
+        <h3 className="mt-1 text-base font-semibold text-slate-900">Целевая сделка → успешно реализовано</h3>
+        <p className="mt-1 text-sm text-slate-600">{counts[5].toLocaleString("ru-RU")} из {counts[1].toLocaleString("ru-RU")} целевых сделок · от первого обращения до успеха</p>
+      </div>
+      <strong className="text-4xl font-semibold tracking-tight text-sky-800">{mainConversion === null ? "—" : mainConversion.toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + "%"}</strong>
+    </article>
     <section className="funnel-grid">{stages.map((stage, index) => <article className="funnel-stage card" key={stage}>
       <span className="stage-index">0{index + 1} · {index ? conversions[index].toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + "% от предыдущего" : "100%"}</span>
       <strong className="mt-4 block text-2xl font-semibold tracking-tight text-slate-900">{counts[index].toLocaleString("ru-RU")}</strong>
