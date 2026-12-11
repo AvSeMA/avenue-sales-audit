@@ -590,11 +590,12 @@ def _doc_values(record: MappedRecord, section_id: int) -> dict[int, Any]:
 class AmoCRMMapperStore:
     """Strictly map rows into pre-existing approved public amoCRM tables."""
 
-    def __init__(self, database_url: str, schema: str = "public"):
+    def __init__(self, database_url: str, schema: str = "public", *, fill_missing: bool = False):
         if schema != "public":
             raise ValueError("Маппер amoCRM разрешает запись только в схему public")
         import psycopg
         self.conn = psycopg.connect(database_url, autocommit=False)
+        self.fill_missing = fill_missing
         self.metadata: dict[tuple[int, int], dict[str, Any]] = {}
         self.table_types: dict[tuple[str, str], str] = {}
         self.section_tables: dict[int, str] = {}
@@ -795,16 +796,36 @@ class AmoCRMMapperStore:
         key_registry_id = identity_registry if is_source else None
         record_key = key if is_source else f"{entity_type}:{key}"
         policy = self.section_policy.get(section_id, "A1")
-        # For legacy typed rows the prior raw payload is unknown. Store an empty
-        # historical payload, then let the incoming typed update be versioned by
-        # the existing database trigger. Fresh records keep the full API object.
-        raw_json = ("{}" if existing_record_id is not None else
-                    json.dumps(dict(raw), ensure_ascii=False, separators=(",", ":")))
+        # Always keep the exact API object. Older collector versions wrote `{}`
+        # for rows that already existed in a typed table, which broke provenance
+        # and made those records impossible to audit or selectively backfill.
+        raw_json = json.dumps(dict(raw), ensure_ascii=False, separators=(",", ":"))
         created_at = _source_timestamp(raw.get("created_at"))
         updated_at = _source_timestamp(raw.get("updated_at"))
         if existing_record_id is not None:
             if policy == "A2":
-                row = self.conn.execute("""
+                if self.fill_missing:
+                    row = self.conn.execute("""
+                    INSERT INTO public.source_records
+                        (record_id,section_id,record_kind,record_key,identity_origin,
+                         external_record_id,key_registry_id,update_policy,raw_payload,
+                         source_created_at,source_updated_at,timezone_resolution)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
+                    ON CONFLICT (record_id) DO UPDATE
+                        SET raw_payload=CASE WHEN source_records.raw_payload='{}'::jsonb
+                                             THEN EXCLUDED.raw_payload ELSE source_records.raw_payload END,
+                            source_created_at=COALESCE(source_records.source_created_at,EXCLUDED.source_created_at),
+                            source_updated_at=COALESCE(source_records.source_updated_at,EXCLUDED.source_updated_at)
+                    WHERE source_records.section_id=EXCLUDED.section_id
+                      AND source_records.record_kind=EXCLUDED.record_kind
+                      AND (source_records.raw_payload='{}'::jsonb
+                           OR source_records.source_created_at IS NULL
+                           OR source_records.source_updated_at IS NULL)
+                    RETURNING record_id,section_id,record_kind
+                    """, (existing_record_id, section_id, entity_type, record_key, identity_origin,
+                          external_record_id, key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+                else:
+                    row = self.conn.execute("""
                     INSERT INTO public.source_records
                         (record_id,section_id,record_kind,record_key,identity_origin,
                          external_record_id,key_registry_id,update_policy,raw_payload,
@@ -820,7 +841,28 @@ class AmoCRMMapperStore:
                         (existing_record_id,),
                     ).fetchone()
             else:
-                row = self.conn.execute("""
+                if self.fill_missing:
+                    row = self.conn.execute("""
+                    INSERT INTO public.source_records
+                        (record_id,section_id,record_kind,record_key,identity_origin,
+                         external_record_id,key_registry_id,update_policy,raw_payload,
+                         source_created_at,source_updated_at,timezone_resolution)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
+                    ON CONFLICT (record_id) DO UPDATE
+                        SET raw_payload=CASE WHEN source_records.raw_payload='{}'::jsonb
+                                             THEN EXCLUDED.raw_payload ELSE source_records.raw_payload END,
+                            source_created_at=COALESCE(source_records.source_created_at,EXCLUDED.source_created_at),
+                            source_updated_at=COALESCE(source_records.source_updated_at,EXCLUDED.source_updated_at)
+                    WHERE source_records.section_id=EXCLUDED.section_id
+                      AND source_records.record_kind=EXCLUDED.record_kind
+                      AND (source_records.raw_payload='{}'::jsonb
+                           OR source_records.source_created_at IS NULL
+                           OR source_records.source_updated_at IS NULL)
+                    RETURNING record_id,section_id,record_kind
+                    """, (existing_record_id, section_id, entity_type, record_key, identity_origin,
+                          external_record_id, key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+                else:
+                    row = self.conn.execute("""
                 INSERT INTO public.source_records
                     (record_id,section_id,record_kind,record_key,identity_origin,
                      external_record_id,key_registry_id,update_policy,raw_payload,
@@ -852,7 +894,26 @@ class AmoCRMMapperStore:
             return int(row[0])
 
         if policy == "A2":
-            row = self.conn.execute("""
+            if self.fill_missing:
+                row = self.conn.execute("""
+                INSERT INTO public.source_records
+                    (section_id,record_kind,record_key,identity_origin,external_record_id,
+                     key_registry_id,update_policy,raw_payload,source_created_at,source_updated_at,
+                     timezone_resolution)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
+                ON CONFLICT (section_id,record_kind,record_key) WHERE analysis_run_id IS NULL
+                DO UPDATE SET raw_payload=CASE WHEN source_records.raw_payload='{}'::jsonb
+                                               THEN EXCLUDED.raw_payload ELSE source_records.raw_payload END,
+                              source_created_at=COALESCE(source_records.source_created_at,EXCLUDED.source_created_at),
+                              source_updated_at=COALESCE(source_records.source_updated_at,EXCLUDED.source_updated_at)
+                WHERE source_records.raw_payload='{}'::jsonb
+                   OR source_records.source_created_at IS NULL
+                   OR source_records.source_updated_at IS NULL
+                RETURNING record_id
+                """, (section_id, entity_type, record_key, identity_origin, external_record_id,
+                      key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+            else:
+                row = self.conn.execute("""
                 INSERT INTO public.source_records
                     (section_id,record_kind,record_key,identity_origin,external_record_id,
                      key_registry_id,update_policy,raw_payload,source_created_at,source_updated_at,
@@ -979,18 +1040,32 @@ class AmoCRMMapperStore:
             )
         payload["record_id"] = source_record_id
         if found:
-            if self.section_policy.get(section_id) == "A2":
+            if self.section_policy.get(section_id) == "A2" and not self.fill_missing:
                 return
             updates = {k: v for k, v in payload.items() if k not in {"record_id", "section_id"}}
             if updates:
-                assignments = sql.SQL(", ").join(sql.SQL("{}=%s").format(sql.Identifier(k)) for k in updates)
-                changed_columns = sql.SQL(", ").join(sql.Identifier(k) for k in updates)
-                changed_values = sql.SQL(", ").join(sql.Placeholder() for _ in updates)
-                self.conn.execute(
-                    sql.SQL("UPDATE public.{} SET {} WHERE record_id=%s AND ({}) IS DISTINCT FROM ({})").format(
-                        sql.Identifier(table), assignments, changed_columns, changed_values
-                    ), (*updates.values(), found[0], *updates.values()),
-                )
+                if self.fill_missing:
+                    assignments = sql.SQL(", ").join(
+                        sql.SQL("{}=COALESCE({}, %s)").format(sql.Identifier(k), sql.Identifier(k))
+                        for k in updates
+                    )
+                    missing = sql.SQL(" OR ").join(
+                        sql.SQL("{} IS NULL").format(sql.Identifier(k)) for k in updates
+                    )
+                    self.conn.execute(
+                        sql.SQL("UPDATE public.{} SET {} WHERE record_id=%s AND ({})").format(
+                            sql.Identifier(table), assignments, missing
+                        ), (*updates.values(), found[0]),
+                    )
+                else:
+                    assignments = sql.SQL(", ").join(sql.SQL("{}=%s").format(sql.Identifier(k)) for k in updates)
+                    changed_columns = sql.SQL(", ").join(sql.Identifier(k) for k in updates)
+                    changed_values = sql.SQL(", ").join(sql.Placeholder() for _ in updates)
+                    self.conn.execute(
+                        sql.SQL("UPDATE public.{} SET {} WHERE record_id=%s AND ({}) IS DISTINCT FROM ({})").format(
+                            sql.Identifier(table), assignments, changed_columns, changed_values
+                        ), (*updates.values(), found[0], *updates.values()),
+                    )
         else:
             columns = list(payload)
             self.conn.execute(
@@ -1090,12 +1165,10 @@ class AmoCRMMapperStore:
                         self._upsert(3, "leads", lead.external_id, custom_values, _raw_for(lead))
                         saved += 1
                 if source_type == "events":
-                    for raw_event in rows:
-                        message = _chat_message_values(raw_event)
-                        if message is None:
-                            continue
+                    message = _chat_message_values(raw)
+                    if message is not None:
                         message_id, message_values = message
-                        self._upsert(10, "talk_messages", message_id, message_values, raw_event)
+                        self._upsert(10, "talk_messages", message_id, message_values, raw)
                         saved += 1
             self.conn.commit()
         except Exception as exc:
