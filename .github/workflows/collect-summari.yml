@@ -35,10 +35,11 @@ jobs:
           SUMMARI_COOKIE_HEADER: ${{ secrets.SUMMARI_COOKIE_HEADER }}
           SUMMARI_USERNAME: ${{ secrets.SUMMARI_USERNAME }}
           SUMMARI_PASSWORD: ${{ secrets.SUMMARI_PASSWORD }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DATABASE_URL: ${{ secrets.SUMMARI_DATABASE_URL }}
           FROM_DATE: ${{ inputs.from_date }}
           COLLECTION_MODE: ${{ inputs.mode }}
         run: |
+          python scripts/verify_collector_role.py avenue_summari
           if [ "$COLLECTION_MODE" = "full" ]; then
             python -m summari_collector --mode full --from "$FROM_DATE"
           else
