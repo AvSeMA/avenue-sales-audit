@@ -1,19 +1,21 @@
 import "server-only";
 import { createServerClient } from "@supabase/ssr";
-import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 
-export async function getAuthenticatedUser() {
+async function sessionClient() {
   const cookieStore = await cookies();
-  const supabase = createServerClient(
+  return createServerClient(
     process.env.SUPABASE_URL!,
     process.env.SUPABASE_ANON_KEY!,
     {
+      db: { schema: "public" },
       cookies: {
         getAll: () => cookieStore.getAll(),
         setAll: (values) => {
           try {
-            values.forEach(({ name, value, options }) => cookieStore.set(name, value, options));
+            values.forEach(({ name, value, options }) => cookieStore.set(name, value, {
+              ...options, httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax"
+            }));
           } catch {
             // Server Components may not write cookies; route handlers can.
           }
@@ -21,15 +23,18 @@ export async function getAuthenticatedUser() {
       },
     },
   );
+}
+
+export async function getAuthenticatedUser() {
+  const supabase = await sessionClient();
   const { data, error } = await supabase.auth.getUser();
   return error ? null : data.user;
 }
 
-export function getAnalyticsClient() {
-  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) throw new Error("Missing server-side Supabase service key");
-  return createClient(
-    process.env.SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY,
-    { auth: { persistSession: false, autoRefreshToken: false }, db: { schema: "analytics" } },
-  );
+// Use the verified end-user JWT, never a service-role key. The public RPC
+// delegates to a non-login role with scoped RLS and a live entitlement check.
+export async function getAuthenticatedAnalyticsClient() {
+  const supabase = await sessionClient();
+  const { data, error } = await supabase.auth.getUser();
+  return error || !data.user ? null : supabase;
 }
