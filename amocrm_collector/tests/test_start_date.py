@@ -63,8 +63,10 @@ class StartDateTests(unittest.TestCase):
         def handler(request):
             calls.append(dict(request.url.params))
             return httpx.Response(200, json={"_embedded": {"events": [
-                {"id": "old", "created_at": cutoff - 1},
-                {"id": "new", "created_at": cutoff},
+                {"id": "old", "created_at": cutoff - 1,"entity_type":"lead","entity_id":2},
+                {"id": "new", "created_at": cutoff,"entity_type":"lead","entity_id":2},
+                {"id": "foreign", "created_at": cutoff,"entity_type":"lead","entity_id":3},
+                {"id": "task", "created_at": cutoff,"entity_type":"task","entity_id":2},
             ]}})
 
         async def run_case():
