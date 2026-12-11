@@ -1,0 +1,29 @@
+name: P0-04 database identity diagnostic
+on:
+  workflow_dispatch:
+  push:
+    branches: [p0-04-access-diagnostics]
+    paths: [.github/workflows/p0-04-db-identity.yml]
+permissions: {}
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read database identity only
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PGOPTIONS: "-c default_transaction_read_only=on -c statement_timeout=5000"
+          PGCONNECT_TIMEOUT: "10"
+        shell: bash
+        run: |
+          set +x
+          test -n "$DATABASE_URL" || { echo "DATABASE_URL missing"; exit 1; }
+          command -v psql >/dev/null || { echo "psql missing"; exit 1; }
+          if ! result=$(PGDATABASE="$DATABASE_URL" psql -X -w -At -v ON_ERROR_STOP=1 -c 'SELECT current_user, session_user' 2>/dev/null); then
+            echo "Read-only connection or query failed"; exit 1
+          fi
+          if [[ ! "$result" =~ ^[a-zA-Z0-9_]+\|[a-zA-Z0-9_]+$ ]]; then
+            echo "Unexpected identity format"; exit 1
+          fi
+          printf 'current_user|session_user: %s\n' "$result"
