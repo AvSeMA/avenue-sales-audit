@@ -333,3 +333,15 @@ Official Management API endpoint: GET /v1/projects/{ref}/postgrest. Connected Su
 
 ### Authenticated production smoke failure (2026-12-11 17:18 UTC)
 Owner reported browser failure during the future-period dashboard smoke. Vercel production logs confirm five GET /api/dashboard exceptions between 17:17:20 and 17:17:44 UTC on deployment dpl_GUyc87XXvhXoS8BAdz6bWgn3vPXK: `Missing server-side Supabase service key`. Source checks show this exception is thrown only after getAuthenticatedUser succeeds, when SUPABASE_SERVICE_ROLE_KEY is falsy. Positive smoke therefore FAIL, not merely untested. Project metadata lists the sensitive variable for production and preview, created 2026-12-10 12:32 UTC; failing deployment created 2026-12-11 16:34 UTC. Metadata does not establish a nonempty runtime value; simple deployment predating variable creation is ruled out. No secret values requested or read. Owner must verify/re-enter the existing correct server-only key in Vercel, authorize redeployment, then repeat authenticated future-period HTTP smoke and verify 200/private no-store plus expected publication state. No changes to production configuration or credentials made.
+
+### Deferred work register — P0-01 / item 1 (2026-12-11 17:26 UTC)
+
+| Field | Value |
+| --- | --- |
+| Work item | P0-01 / 1 — verify Supabase Data API Exposed schemas |
+| Status | BLOCKED — awaiting owner evidence |
+| Next action | Owner opens [Data API settings](https://supabase.com/dashboard/project/yhiigmcaejbkeqprzyvi/integrations/data_api/settings) and supplies a screenshot of Exposed schemas only (no keys or credentials). Auditor records the exact list, checks it against server-only architecture, and identifies any necessary changes without applying them automatically. |
+| Acceptance | Exact exposed schema list recorded and reviewed; any discrepancy resolved or explicitly accepted; item 1 status updated with evidence. |
+| Connectivity | At 2026-12-11 17:26:38 UTC, project ACTIVE_HEALTHY and read-only SELECT returned connectivity_ok=1. GitHub probe failure is specific to missing usable API credentials in that workflow, not a database outage. |
+
+No production changes. This work item is deferred, not completed.
