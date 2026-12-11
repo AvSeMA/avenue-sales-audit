@@ -1,0 +1,2 @@
+-- Intentionally contains no DDL.
+-- No private mapper tables or schemas are permitted for amoCRM.

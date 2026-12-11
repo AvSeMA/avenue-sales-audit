@@ -49,3 +49,4 @@ class PostgresStore:
 
     def upsert_page(self, entity_type: str, rows: list[dict[str, Any]]) -> int:
         return self.store.upsert_page(entity_type, rows)
+

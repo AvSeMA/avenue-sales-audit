@@ -5,7 +5,7 @@ from contextlib import redirect_stderr
 
 from amocrm_collector.api import AmoCRMError
 
-from amocrm_collector.app import collect_contact_chats, collect_filtered, collect_physical_leads, collect_resource, related_queries, resources
+from amocrm_collector.app import collect_contact_chats, collect_filtered, collect_physical_leads, collect_resource, related_queries, resources, resume_talks
 
 
 class FakeAPI:
@@ -145,6 +145,26 @@ class PhysicalPipelineFilterTests(unittest.TestCase):
         self.assertEqual(store.completed, ["talks"])
         self.assertIn("канал не подключён", warning.getvalue())
 
+    def test_resume_talks_refreshes_only_deal_scope_before_talks_api(self):
+        class ResumeAPI(FakeAPI):
+            async def pages(self, path, collection, *, page_size, params=None):
+                self.calls.append((path, collection, page_size, dict(params or {})))
+                if path == "api/v4/leads":
+                    yield [{"id": 88, "pipeline_id": 379278,
+                            "_embedded": {"contacts": [{"id": 9001}]}}]
+                else:
+                    yield []
+
+        api, store = ResumeAPI(), FakeStore()
+
+        result = asyncio.run(resume_talks(api, store))
+
+        self.assertEqual(result, {"talks": 0})
+        self.assertEqual([call[0] for call in api.calls], [
+            "api/v4/leads", "api/v4/talks", "api/v4/talks"
+        ])
+        self.assertEqual(api.calls[2][3]["filter[contact_id][]"], ["9001"])
+
     def test_other_talk_http_400_still_fails_the_collection(self):
         class BadRequestAPI(FakeAPI):
             async def pages(self, path, collection, *, page_size, params=None):
@@ -160,6 +180,31 @@ class PhysicalPipelineFilterTests(unittest.TestCase):
         with self.assertRaisesRegex(AmoCRMError, "invalid query"):
             asyncio.run(collect_filtered(
                 BadRequestAPI(), FakeStore(), "talks", related_queries("talks", relations)
+            ))
+
+    def test_unlinked_talk_error_does_not_hide_another_batch_failure(self):
+        class MixedFailureAPI(FakeAPI):
+            def __init__(self):
+                super().__init__(max_concurrency=2)
+
+            async def pages(self, path, collection, *, page_size, params=None):
+                ids = (params or {}).get("filter[contact_id][]", [])
+                if ids and ids[0] == "0":
+                    raise AmoCRMError(
+                        'amoCRM HTTP 400: {"detail":"Channel must be linked to your client"}'
+                    )
+                raise AmoCRMError("amoCRM HTTP 429: rate limit")
+                yield []
+
+        relations = {
+            "leads": set(),
+            "contacts": {str(i) for i in range(101)},
+            "companies": set(),
+            "customers": set(),
+        }
+        with self.assertRaisesRegex(AmoCRMError, "429: rate limit"):
+            asyncio.run(collect_filtered(
+                MixedFailureAPI(), FakeStore(), "talks", related_queries("talks", relations)
             ))
 
     def test_related_id_batches_are_parallel_but_bounded(self):

@@ -173,22 +173,21 @@ async def collect_filtered(
             )
             errors = [result for result in batch_results if isinstance(result, BaseException)]
             if errors:
-                unavailable_talk_channel = (
-                    name == "talks"
-                    and all(
-                        "amoCRM HTTP 400:" in str(error)
-                        and "Channel must be linked to your client" in str(error)
-                        for error in errors
-                    )
-                )
-                if unavailable_talk_channel:
+                unavailable_talk_errors = [
+                    error for error in errors
+                    if name == "talks"
+                    and "amoCRM HTTP 400:" in str(error)
+                    and "Channel must be linked to your client" in str(error)
+                ]
+                other_errors = [error for error in errors if error not in unavailable_talk_errors]
+                if other_errors:
+                    raise other_errors[0]
+                if unavailable_talk_errors:
                     print(
                         "ПРЕДУПРЕЖДЕНИЕ: amoCRM /api/v4/talks пропущен: канал не подключён "
                         "к клиенту; сведения о сообщениях берутся только из других доступных API.",
                         file=sys.stderr,
                     )
-                else:
-                    raise errors[0]
             heartbeat = getattr(store, "heartbeat", None)
             if callable(heartbeat):
                 heartbeat()
@@ -334,7 +333,26 @@ async def collect_all(
     return results
 
 
-async def run(mode: str, env: dict[str, str] | None = None) -> dict[str, int]:
+async def resume_talks(
+    api: AmoCRMClient, store: PostgresStore, cutoff: int | None = None
+) -> dict[str, int]:
+    """Resume talks only; refresh the small deal scope to rebuild contact relations."""
+    # Some pre-existing source_records have an empty raw_payload and no typed
+    # contact links. Re-read only the target pipeline deal list to reconstruct
+    # its exact relationships; contacts, tasks, lookups, events and notes are
+    # not re-collected.
+    leads = await collect_physical_leads(api, store, cutoff)
+    if not leads:
+        raise RuntimeError("Не найдено сохранённых в API сделок воронки «Физ. отдел» для продолжения")
+    relations = lead_relations(leads)
+    talks_count, _ = await collect_filtered(
+        api, store, "talks", related_queries("talks", relations), cutoff
+    )
+    return {"talks": talks_count}
+
+
+async def run(mode: str, env: dict[str, str] | None = None,
+              resume_from: str | None = None) -> dict[str, int]:
     env = env or os.environ
     base_url = env.get("AMOCRM_BASE_URL", "").strip()
     token = env.get("AMOCRM_ACCESS_TOKEN", "").strip()
@@ -364,7 +382,12 @@ async def run(mode: str, env: dict[str, str] | None = None) -> dict[str, int]:
             probe = store.get_state("contacts")
             effective_mode = "incremental" if probe and probe[1] else "full"
         try:
-            results = await collect_all(api, store, effective_mode, cutoff)
+            if resume_from == "talks":
+                results = await resume_talks(api, store, cutoff)
+            elif resume_from is not None:
+                raise ValueError(f"Неизвестная точка продолжения: {resume_from}")
+            else:
+                results = await collect_all(api, store, effective_mode, cutoff)
         except Exception as exc:
             store.finish_run(run_id, "failed", 0, {"error": str(exc)})
             raise
@@ -387,11 +410,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Сбор исходных данных amoCRM API v4 в PostgreSQL")
     parser.add_argument("--mode", choices=("auto", "full", "incremental"), default="auto")
     parser.add_argument("--start-date", help="Не загружать исходные записи до даты YYYY-MM-DD (Europe/Samara)")
+    parser.add_argument("--resume-from", choices=("talks",), help="Продолжить сбор с указанного ресурса по уже сохранённым данным")
     args = parser.parse_args()
     try:
         if args.start_date:
             os.environ["AMOCRM_START_DATE"] = args.start_date
-        result = asyncio.run(run(args.mode))
+        result = asyncio.run(run(args.mode, resume_from=args.resume_from))
     except Exception as exc:
         print(f"ОШИБКА: {exc}", file=sys.stderr)
         raise SystemExit(1)

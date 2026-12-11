@@ -1,0 +1,3 @@
+-- Intentionally contains no DDL.
+-- amoCRM collector writes only to pre-existing public.src_01...src_14 tables.
+-- It validates these targets through public.field_registry and never creates tables.
