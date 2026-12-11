@@ -36,5 +36,37 @@ BEGIN
  -- No caller-controlled GUC, no recursive parent update.
  RETURN NEW;
 END $$;
--- Invoker functions: history INSERT remains necessary, cannot claim tamper-proof history.
+-- Dedicated non-login trigger writer, not a superuser or BYPASSRLS role.
+-- Its access is limited to trigger dependencies, not granted to ETL.
+CREATE ROLE avenue_history_writer NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT USAGE ON SCHEMA public TO avenue_history_writer;
+GRANT SELECT, UPDATE (ingested_at) ON public.source_records TO avenue_history_writer;
+GRANT SELECT ON public.field_registry TO avenue_history_writer;
+GRANT SELECT, INSERT ON public.source_record_versions TO avenue_history_writer;
+GRANT USAGE ON SEQUENCE public.source_record_versions_version_id_seq TO avenue_history_writer;
+CREATE POLICY history_read ON public.source_records FOR SELECT TO avenue_history_writer USING (true);
+CREATE POLICY history_lock ON public.source_records FOR UPDATE TO avenue_history_writer USING (true) WITH CHECK (true);
+CREATE POLICY history_read ON public.field_registry FOR SELECT TO avenue_history_writer USING (true);
+CREATE POLICY history_read ON public.source_record_versions FOR SELECT TO avenue_history_writer USING (true);
+CREATE POLICY history_append ON public.source_record_versions FOR INSERT TO avenue_history_writer WITH CHECK (true);
+DO $
+DECLARE t text;
+BEGIN
+ FOR t IN SELECT DISTINCT storage_table FROM public.field_registry WHERE storage_table ~ '^src_[0-9]{2}_[a-z0-9_]+
+COMMIT;
+ LOOP
+   EXECUTE format('GRANT SELECT ON public.%I TO avenue_history_writer',t);
+   EXECUTE format('CREATE POLICY history_read ON public.%I FOR SELECT TO avenue_history_writer USING (true)',t);
+ END LOOP;
+END $;
+-- These trigger-only functions need privileged history writes; fixed search_path,
+-- no public execution, no caller-supplied SQL. No login/membership for writer.
+ALTER FUNCTION public.preserve_source_record_history() OWNER TO avenue_history_writer;
+ALTER FUNCTION public.snapshot_source_section_row() OWNER TO avenue_history_writer;
+ALTER FUNCTION public.preserve_source_record_history() SECURITY DEFINER;
+ALTER FUNCTION public.snapshot_source_section_row() SECURITY DEFINER;
+REVOKE EXECUTE ON FUNCTION public.preserve_source_record_history(), public.snapshot_source_section_row() FROM PUBLIC, anon, authenticated, service_role, avenue_etl;
+REVOKE INSERT ON public.source_record_versions FROM avenue_etl;
+REVOKE USAGE ON SEQUENCE public.source_record_versions_version_id_seq FROM avenue_etl;
+DROP POLICY avenue_etl_insert ON public.source_record_versions;
 COMMIT;
