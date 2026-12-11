@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 from typing import Any
 
@@ -44,16 +45,51 @@ class PostgresStore:
         # The exclusive lock proves no cooperating previous run is active.
         self.lock_conn.execute(
             "UPDATE public.ingestion_runs SET status='failed', finished_at=now(), "
-            "error_summary='Interrupted before finalization' WHERE source_name='amocrm' AND status='running'"
+            "error_summary='Interrupted before finalization' WHERE lower(source_name)='amocrm' AND status='running'"
         )
+        previous = self.lock_conn.execute(
+            "SELECT status,details FROM public.ingestion_runs WHERE lower(source_name)='amocrm' "
+            "AND details->>'mode'=%s AND details->>'start_date'=%s "
+            "AND details->>'github_sha'=%s ORDER BY run_id DESC LIMIT 1",
+            (mode,self.start_date,os.environ.get("GITHUB_SHA","local")),
+        ).fetchone()
+        self.cycle_id = None
+        if previous and len(previous)==2 and previous[0] in {"partial","failed"}:
+            self.cycle_id = (previous[1] or {}).get("cycle_id")
         self.run_id = self.lock_conn.execute(
             "INSERT INTO public.ingestion_runs(source_name,status,details) "
             "VALUES ('amocrm','running',%s::jsonb) RETURNING run_id",
             (json.dumps({"mode": mode, "start_date": self.start_date,
                          "github_run_id": os.environ.get("GITHUB_RUN_ID"),
-                         "github_sha": os.environ.get("GITHUB_SHA")}),),
+                         "github_sha": os.environ.get("GITHUB_SHA","local")}),),
         ).fetchone()[0]
+        if self.cycle_id is None:
+            self.cycle_id = self.run_id
+        self.lock_conn.execute(
+            "UPDATE public.ingestion_runs SET details=details || %s::jsonb WHERE run_id=%s",
+            (json.dumps({"cycle_id": self.cycle_id}),self.run_id),
+        )
         return self.run_id
+
+    def batch_key(self, name: str, query: dict[str, Any]) -> str:
+        digest = hashlib.sha256(json.dumps(query,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        return f"{self.mode}:{self.start_date}:batch:{self.cycle_id}:{name}:{digest}"
+
+    def batch_complete(self, name: str, query: dict[str, Any]) -> bool:
+        row = self.lock_conn.execute(
+            "SELECT checkpoint_value FROM public.ingestion_checkpoints "
+            "WHERE source_name='amocrm' AND stream_name=%s",
+            (self.batch_key(name,query),),
+        ).fetchone()
+        return bool(row and row[0]=="complete")
+
+    def mark_batch_complete(self, name: str, query: dict[str, Any]) -> None:
+        self.lock_conn.execute(
+            "INSERT INTO public.ingestion_checkpoints(source_name,stream_name,checkpoint_value) "
+            "VALUES ('amocrm',%s,'complete') ON CONFLICT(source_name,stream_name) DO UPDATE "
+            "SET checkpoint_value='complete',updated_at=now()",
+            (self.batch_key(name,query),),
+        )
 
     def finish_run(self, run_id: int, status: str, records_seen: int,
                    details: dict[str, Any]) -> None:
