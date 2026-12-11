@@ -164,3 +164,44 @@ BLOCKED for strict "full production parity" and production rollout: restore miss
 - Verified `anon` and `authenticated` cannot execute any of these four functions.
 
 Log: `PASS all four real analytics RPC (read, refresh, publish) under service_role`. This expands SQL function coverage but does not cover Next.js user authentication over HTTP or production triggers/constraints. No production changes were made.
+
+
+---
+
+## Live production catalog correction and rollout update (2026-12-11)
+
+This section supersedes earlier statements in this document where the first inventory snapshot described collector roles as unknown, reported no default ACL rows, or described the 1,434 REFERENCES rows as explicit column ACLs.
+
+### Current read-only catalog findings
+
+- The current catalog still contains **54 tables** (50 in `public`, 4 in `analytics`), with **53 RLS-disabled** and the OnlinePBX table RLS-enabled. No production DDL has been executed.
+- `anon` and `authenticated` have no effective SELECT/INSERT/UPDATE/DELETE on the 54 tables, but each has TRUNCATE, REFERENCES, TRIGGER and MAINTAIN on 49 public tables. `service_role` also has TRUNCATE, REFERENCES, TRIGGER and MAINTAIN on all 50 public tables. The current migration now removes those public-table privileges from `anon`, `authenticated`, `PUBLIC`, and `service_role`.
+- `analytics` retains SELECT/INSERT/UPDATE/DELETE for `service_role` on all four analytics tables. The migration deliberately preserves those grants and the analytics sequence grant.
+- `information_schema.column_privileges` reports 1,434 REFERENCES rows per client role because table-level REFERENCES is expanded across columns in that view. `pg_attribute.attacl` reports **zero explicit column ACLs** in the current production catalog. The migration still revokes per-column ACLs defensively in case any are introduced before rollout.
+- `pg_default_acl` contains **26 rows**, not zero. In `public`, defaults owned by `postgres` grant TRUNCATE/REFERENCES/TRIGGER/MAINTAIN to API roles and `service_role`; defaults owned by `supabase_admin` grant table CRUD, sequence privileges and function EXECUTE to `anon`, `authenticated` and `service_role`. The revised migration revokes all such future public-schema table/sequence/function defaults for both creator roles. New server access must be granted explicitly.
+- The current public-schema catalog has **zero views/materialized views**, **zero RLS policies**, and **zero SECURITY DEFINER routines** among the 29 routines inspected. Four analytics RPCs are SECURITY INVOKER and explicitly executable by `service_role`, not `anon` or `authenticated`. The 25 public routines are trigger-returning functions, not application RPC endpoints.
+- The live SQL management connection reports `current_user=postgres`; this alone is not used as evidence for collector identity. The separate hardened read-only GitHub Actions probe below is the collector-role evidence.
+- The Data API exposed-schema configuration is still not readable from the available database catalog query (`pgrst.db_schemas` is unset in that session); confirm it in Supabase Dashboard before closing the API-configuration check.
+
+### Collector identity and consumer impact
+
+- Hardened read-only probe [run 48793189455](https://github.com/AvSeMA/avenue-sales-audit/actions/runs/48793189455) connected through repository `DATABASE_URL` and reported `current_user=postgres`, `session_user=postgres`, `transaction_read_only=on`, `rolbypassrls=true`. No credentials or data rows were printed/read.
+- amoCRM, Radist, OnlinePBX and Summari checked-in workflows all use the same `DATABASE_URL` secret. Under the checked-in repository configuration, their database connection therefore uses the verified `postgres` login. `DATABASE_SESSION_POOLER` is not a fallback or candidate.
+- `sales-dashboard/lib/supabase-server.ts` is server-only: the anon key is used for Auth `getUser()`; the service-role key is used by the server analytics client with schema `analytics`. `sales-dashboard/app/api/dashboard/route.ts` authenticates first and calls `get_sales_dashboard_v1`. No browser service-role key is present in the inspected server client.
+- This supports the expected consumer model: collectors use the `postgres` DB login; the dashboard uses `service_role` only for `analytics`; browser roles receive no table access.
+
+### Revised migration and tests
+
+The migration now:
+1. asserts the 54-table / 53-RLS-disabled production shape before changing anything;
+2. removes all table and per-column privileges for `anon`, `authenticated`, and `PUBLIC` from all 54 tables;
+3. additionally removes all table/per-column privileges from `service_role` on the 50 public tables, while preserving analytics service-role grants;
+4. removes existing public-sequence privileges for API roles and `service_role`;
+5. revokes future public-schema table, sequence and function defaults from `anon`, `authenticated`, `service_role`, and `PUBLIC` for both object creators `postgres` and `supabase_admin`;
+6. enables RLS on the 53 tables where it is disabled.
+
+The updated PostgreSQL 17 fixtures reproduce the observed public default grants and service-role public grants. The SQL regression now checks current table/column/sequence privileges, retained analytics access, and creates new public tables, sequences and functions under both `postgres` and `supabase_admin` to prove future defaults remain closed.
+
+**Owner approval:** explicit permission for the P0-01 production rollout was received in the project conversation on 2026-12-11. The revised migration has not yet been applied. Await the new isolated CI runs and final preflight; do not describe the production rollout as complete before live post-migration checks pass.
+
+**Remaining limitation:** the zero-cost PostgreSQL 17 CI fixture is metadata-shaped and synthetic, not a full clone of every production trigger, constraint, extension, external API or deployed HTTP session. No paid Supabase branch or production customer data is used.
