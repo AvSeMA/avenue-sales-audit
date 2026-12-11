@@ -123,7 +123,7 @@ export default function Dashboard({ demo }: { demo: boolean }) {
     <form key={query} onSubmit={apply} className="card grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5">
       <label className="text-xs font-medium text-slate-600">С даты<input className="control mt-1 w-full text-sm" type="date" name="date_from" defaultValue={filters.date_from} disabled={demo} /></label>
       <label className="text-xs font-medium text-slate-600">По дату<input className="control mt-1 w-full text-sm" type="date" name="date_to" defaultValue={filters.date_to} disabled={demo} /></label>
-      <label className="text-xs font-medium text-slate-600">Событие<select className="control mt-1 w-full text-sm" name="event_type" defaultValue={filters.event_type} disabled={demo}>{optionList("event_types").map((choice)=><option key={choice.id} value={choice.id}>{choice.label}</option>)}</select></label>
+      <label className="text-xs font-medium text-slate-600">Событие<select className="control mt-1 w-full text-sm" name="event_type" value={filters.event_type} disabled={demo}>{optionList("event_types").map((choice)=><option key={choice.id} value={choice.id}>{choice.label}</option>)}</select></label>
       <Filter label="Менеджер" name="manager_id" values={optionList("managers")} selected={filters.manager_id} disabled={demo} />
       <Filter label="Основная услуга" name="primary_service_id" values={optionList("primary_services")} selected={filters.primary_service_id} disabled={demo} />
       <Filter label="Дополнительная услуга" name="additional_service_id" values={optionList("additional_services")} selected={filters.additional_service_id} disabled={demo} />
