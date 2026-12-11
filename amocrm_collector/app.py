@@ -24,6 +24,11 @@ EVENTS_BATCH_SIZE = 10
 CONTACT_CHATS_BATCH_SIZE = 100
 
 
+class CollectionIncomplete(RuntimeError):
+    """An upstream resource was unavailable; never report complete coverage."""
+
+
+
 def entity_id(row: dict[str, Any]) -> str | None:
     value = row.get("id", row.get("talk_id", row.get("key")))
     return str(value) if value is not None else None
@@ -169,6 +174,14 @@ async def collect_filtered(
         batches = [ids[offset : offset + chunk_size] for offset in range(0, len(ids), chunk_size)]
         for offset in range(0, len(batches), parallelism):
             window = batches[offset : offset + parallelism]
+            def checkpoint(batch):
+                return {"path":path,"collection":collection,"params":base_params,
+                        "id_filter":id_filter,"ids":batch,"cutoff":cutoff}
+            batch_complete = getattr(store,"batch_complete",None)
+            if callable(batch_complete):
+                window = [batch for batch in window if not batch_complete(name,checkpoint(batch))]
+            if not window:
+                continue
 
             async def fetch_batch(batch: list[str]) -> dict[str, dict[str, Any]]:
                 batch_rows: dict[str, dict[str, Any]] = {}
@@ -198,6 +211,11 @@ async def collect_filtered(
             if window_rows:
                 count += store.upsert_page(name, list(window_rows.values()))
                 seen.update(window_rows)
+            mark_batch = getattr(store,"mark_batch_complete",None)
+            if callable(mark_batch):
+                for batch,result in zip(window,batch_results):
+                    if isinstance(result,dict):
+                        mark_batch(name,checkpoint(batch))
             errors = [result for result in batch_results if isinstance(result, BaseException)]
             if errors:
                 unavailable_talk_errors = [
@@ -223,7 +241,7 @@ async def collect_filtered(
     if not incomplete:
         store.mark_complete(name)
     else:
-        raise RuntimeError('talks channel unavailable; collection incomplete')
+        raise CollectionIncomplete('talks channel unavailable; collection incomplete')
     return count, rows
 
 
@@ -293,9 +311,14 @@ async def collect_contact_chats(
 ) -> int:
     """Collect exact chat-contact links only for contacts tied to target deals."""
     saved = 0
+    store.mark_started('contact_chats')
     ordered = sorted(contact_ids)
     for offset in range(0, len(ordered), CONTACT_CHATS_BATCH_SIZE):
         batch = ordered[offset : offset + CONTACT_CHATS_BATCH_SIZE]
+        checkpoint = {'path':'api/v4/contacts/chats','ids':batch}
+        complete = getattr(store,'batch_complete',None)
+        if callable(complete) and complete('contact_chats',checkpoint):
+            continue
         try:
             async for rows in api.pages(
                 "api/v4/contacts/chats", "chats", page_size=250,
@@ -309,11 +332,15 @@ async def collect_contact_chats(
                     "канал не подключён к клиенту; остальные разделы продолжают собираться.",
                     file=sys.stderr,
                 )
-                return saved
+                raise CollectionIncomplete("contact chats channel unavailable") from None
             raise
+        mark_batch = getattr(store,"mark_batch_complete",None)
+        if callable(mark_batch):
+            mark_batch("contact_chats",checkpoint)
         heartbeat = getattr(store, "heartbeat", None)
         if callable(heartbeat):
             heartbeat()
+    store.mark_complete('contact_chats')
     return saved
 
 
@@ -377,22 +404,33 @@ async def collect_all(
     event_types = [row for row in event_types if "task" not in str(row.get("key") or row.get("type") or "").lower()]
     results["event_types"] = store.upsert_page("event_types", event_types)
     store.mark_complete("event_types")
-    results["contact_chats"] = await collect_contact_chats(api, store, relations["contacts"])
-
+    incomplete = []
+    try:
+        results["contact_chats"] = await collect_contact_chats(api, store, relations["contacts"])
+    except CollectionIncomplete:
+        incomplete.append("contact_chats")
     for resource in ("events", "leads_notes", "contacts_notes", "companies_notes",
                      "customers_notes", "talks"):
-        count, _ = await collect_filtered(
-            api, store, resource, related_queries(resource, relations), cutoff
-        )
-        results[resource] = count
+        try:
+            count, _ = await collect_filtered(
+                api, store, resource, related_queries(resource, relations), cutoff
+            )
+            results[resource] = count
+        except CollectionIncomplete:
+            incomplete.append(resource)
 
-    # Historical business data is scoped only to contacts tied to eligible
-    # target-pipeline deals. Never pass task IDs to this historical pass.
+    # All available historical business information is collected even when one
+    # upstream chat endpoint is unavailable; incomplete coverage is reported.
     for resource in sorted(HISTORICAL_BUSINESS_RESOURCES - {"contact_chats"}):
-        count, _ = await collect_filtered(
-            api, store, resource, related_queries(resource, historical), None
-        )
-        results["historical_" + resource] = count
+        try:
+            count, _ = await collect_filtered(
+                api, store, resource, related_queries(resource, historical), None
+            )
+            results["historical_" + resource] = count
+        except CollectionIncomplete:
+            incomplete.append("historical_" + resource)
+    if incomplete:
+        raise CollectionIncomplete("Incomplete upstream resources: " + ",".join(incomplete))
     return results
 
 
@@ -460,6 +498,9 @@ async def run(mode: str, env: dict[str, str] | None = None,
                     raise ValueError("Unsupported resume stage")
                 else:
                     results = await collect_all(api, store, effective_mode, cutoff)
+        except CollectionIncomplete as exc:
+            store.finish_run(run_id, "partial", 0, {"reason": str(exc)})
+            raise
         except (TimeoutError, asyncio.CancelledError):
             store.finish_run(run_id, "partial", 0, {"reason": "interrupted"})
             raise
