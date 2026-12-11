@@ -52,7 +52,8 @@ CREATE POLICY history_append ON public.source_record_versions FOR INSERT TO aven
 DO $history_grants$
 DECLARE t text;
 BEGIN
- FOR t IN SELECT DISTINCT storage_table FROM public.field_registry WHERE storage_table ~ '^src_[0-9]{2}_[a-z0-9_]+
+ FOR t IN SELECT DISTINCT storage_table FROM public.field_registry WHERE storage_table ~ '^src_[0-9]{2}_[a-z0-9_]+$' ORDER BY 1
+ LOOP
    EXECUTE format('GRANT SELECT ON public.%I TO avenue_history_writer',t);
    EXECUTE format('CREATE POLICY history_read ON public.%I FOR SELECT TO avenue_history_writer USING (true)',t);
  END LOOP;
