@@ -22,9 +22,9 @@ WITH selected AS (
       AND (%s::date IS NULL OR (s26.f_005_call_at_at AT TIME ZONE 'Europe/Samara')::date <= %s::date)
 ), linked AS (
     SELECT x.record_id, x.note_id, x.call_id,
-           sr27.record_id AS crm_record_id,
-           sr28.record_id AS pbx_record_id,
-           sr29.record_id AS rules_record_id
+           s27.record_id AS crm_record_id,
+           s28.record_id AS pbx_record_id,
+           s29.record_id AS rules_record_id
     FROM selected x
     LEFT JOIN public.source_records sr27
       ON sr27.section_id = 27 AND sr27.external_record_id = x.note_id
