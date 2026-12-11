@@ -29,8 +29,8 @@ CREATE POLICY avenue_etl_update ON public.ingestion_runs FOR UPDATE TO avenue_et
 GRANT SELECT, INSERT ON public.source_record_versions TO avenue_etl;
 CREATE POLICY avenue_etl_select ON public.source_record_versions FOR SELECT TO avenue_etl USING (true);
 CREATE POLICY avenue_etl_insert ON public.source_record_versions FOR INSERT TO avenue_etl WITH CHECK (EXISTS (SELECT 1 FROM public.source_records sr WHERE sr.record_id=source_record_versions.record_id AND sr.section_id IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,17,18,19,26,33) AND analysis_run_id IS NULL));
--- Current collectors explicitly call setval: UPDATE is required, pending race fix.
-GRANT USAGE, SELECT, UPDATE ON SEQUENCE public.source_records_record_id_seq TO avenue_etl;
+-- No worker sequence resets: owner reconciles before rollout.
+GRANT USAGE ON SEQUENCE public.source_records_record_id_seq TO avenue_etl;
 GRANT USAGE ON SEQUENCE public.source_record_versions_version_id_seq, public.ingestion_runs_run_id_seq TO avenue_etl;
 GRANT SELECT, INSERT, UPDATE ON public.src_01_amocrm_1_kontakty_vsya_klientskaya_baza TO avenue_etl;
 CREATE POLICY avenue_etl_select ON public.src_01_amocrm_1_kontakty_vsya_klientskaya_baza FOR SELECT TO avenue_etl USING (true);
@@ -176,4 +176,16 @@ GRANT EXECUTE ON FUNCTION analytics.publish_sales_v1(date,date,bigint,boolean), 
 -- BLOCKED: Radist runtime DDL; sequence race/reset, mutable custom GUCs,
 -- direct history INSERT, publisher fact writer and HTTP authorization tests.
 -- No credentials, role membership, existing grants revocation or production application.
+-- Restricted math reader, separate from publisher and dashboard.
+CREATE ROLE avenue_math_reader NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+GRANT USAGE ON SCHEMA public, analytics TO avenue_math_reader;
+GRANT SELECT ON public.src_02_amocrm_2_sdelki, public.src_03_amocrm_3_polzovatelskie_polya_kartochki_sd, public.src_04_amocrm_4_istoriya_izmeneniy_sdelok, public.src_12_amocrm_12_spravochnik_voronok_i_etapov TO avenue_math_reader;
+CREATE POLICY math_read ON public.src_02_amocrm_2_sdelki FOR SELECT TO avenue_math_reader USING (true);
+CREATE POLICY math_read ON public.src_03_amocrm_3_polzovatelskie_polya_kartochki_sd FOR SELECT TO avenue_math_reader USING (true);
+CREATE POLICY math_read ON public.src_04_amocrm_4_istoriya_izmeneniy_sdelok FOR SELECT TO avenue_math_reader USING (true);
+CREATE POLICY math_read ON public.src_12_amocrm_12_spravochnik_voronok_i_etapov FOR SELECT TO avenue_math_reader USING (true);
+GRANT SELECT (record_id,section_id,record_kind,external_record_id,is_deleted) ON public.source_records TO avenue_math_reader;
+CREATE POLICY math_read ON public.source_records FOR SELECT TO avenue_math_reader USING (section_id IN (2,3) AND record_kind='leads');
+GRANT SELECT ON analytics.sales_publication_state TO avenue_math_reader;
+CREATE POLICY math_read ON analytics.sales_publication_state FOR SELECT TO avenue_math_reader USING (state_id=1);
 COMMIT;
