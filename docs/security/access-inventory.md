@@ -116,3 +116,11 @@ The repository workflows for full/backfill/resume amoCRM and P0-01 role audit no
 - GitHub Actions run [48792439429](https://github.com/AvSeMA/avenue-sales-audit/actions/runs/48792439429) completed **SUCCESS** at 2026-12-11 13:29 UTC (commit `54d8248e4acd9ecde6b59ac9b116000fb8468d71`).
 - Passed: PostgreSQL 17 container setup, creation of a synthetic 54-table schema, migration execution, table and column effective privilege negative tests, analytics `service_role` checks.
 - These are valid fixture-level checks. Real collector login roles, complete production DDL, production-specific RPC after migration and end-to-end staging workload behaviour remain **BLOCKED / NOT VERIFIED**. Production remains unchanged.
+
+### Verified collector database login (read-only GitHub Actions)
+
+- [GitHub Actions run 48793189455](https://github.com/AvSeMA/avenue-sales-audit/actions/runs/48793189455), branch `security/p0-01-contain-table-acl`, commit `5bdac03c8c4f2ea743fae862a4ca9de01dac4df7`.
+- Actual DB connection using repository `DATABASE_URL` succeeded. PostgreSQL returned `current_user=postgres`, `session_user=postgres`, `transaction_read_only=on`, `rolbypassrls=true`. Role membership checks for `anon`, `authenticated`, `service_role` were true.
+- Three amoCRM workflows and the Radist, OnlinePBX and Summari collection workflows consume the same repository secret name `DATABASE_URL`; therefore under their checked-in current configuration they all target this role. This does **not** prove that no alternate runtime overrides exist or that the collectors work after the migration.
+- First successful identity probe [run 48793095536](https://github.com/AvSeMA/avenue-sales-audit/actions/runs/48793095536) returned `transaction_read_only=off`. The probe was hardened to explicitly set transaction read-only and rerun successfully as above. Treat only the hardened run as the read-only verification.
+- No credentials were printed, no data tables were queried, and no production DDL was executed.
