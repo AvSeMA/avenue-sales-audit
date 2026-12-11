@@ -54,15 +54,7 @@ def _same_source_identity(
 
 
 def _reassign_typed_record_id(conn: Any, table: Any, identity: Any, key: str, record_id: int) -> None:
-    conn.execute("SELECT set_config('avenue.record_id_rekey','on',true)")
-    row = conn.execute(
-        sql.SQL("UPDATE {} SET record_id=%s WHERE {}=%s RETURNING record_id")
-        .format(table, identity),
-        (record_id, key),
-    ).fetchone()
-    conn.execute("SELECT set_config('avenue.record_id_rekey','off',true)")
-    if not row:
-        raise RuntimeError(f"Не найдена строка {key} для переназначения record_id.")
+    raise RuntimeError("Legacy record_id collision requires audited owner maintenance")
 
 
 def _record_id_sequence_state(conn: Any) -> tuple[str, int, bool, int]:
