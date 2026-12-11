@@ -43,7 +43,7 @@ The 12 metadata tables are `schema_migrations`, `field_sections`, `field_registr
 
 - `sales-dashboard/lib/supabase-server.ts`: `getAuthenticatedUser` uses `SUPABASE_URL` and `SUPABASE_ANON_KEY` for Supabase auth; `getAnalyticsClient` uses **server-only** `SUPABASE_SERVICE_ROLE_KEY` with `analytics` schema. No browser service-role key observed in this file.
 - `sales-dashboard/app/api/dashboard/route.ts` executes the `get_sales_dashboard_v1` RPC using the server analytics client after auth check; the RPC's explicit service_role EXECUTE grant should remain intact.
-- `.github/workflows/collect-amocrm.yml` uses `DATABASE_URL` or `DATABASE_SESSION_POOLER` and `DB_SCHEMA=public`. `radist_collector/storage.py` and `summari_collector/storage.py` use `psycopg` connections. Verify the actual database roles behind these connection strings without exposing values. Other collectors and server routes need end-to-end staging verification.
+- `.github/workflows/collect-amocrm.yml` uses `DATABASE_URL` and `DB_SCHEMA=public`. `radist_collector/storage.py` and `summari_collector/storage.py` use `psycopg` connections. Verify the actual database roles behind these connection strings without exposing values. Other collectors and server routes need end-to-end staging verification.
 
 ## Change and safety gates
 
@@ -62,7 +62,7 @@ Proposed `database/migrations/20261211_p0_01_contain_client_table_access.sql`:
 ## Tests and blockers
 
 - PASS (read-only): catalog tables/RLS inventory, effective permissions, source inspection of dashboard and collector paths.
-- NOT RUN: local migration replay (no Supabase CLI/local PostgreSQL available here, production DDL prohibited).
+- NOT RUN: local migration replay (no locally installed Supabase CLI/PostgreSQL here, production DDL prohibited).
 - NOT RUN: staging negative SQL/HTTP tests or collector/dashboards smoke tests (no confirmed compatible staging database).
 - NOT VERIFIED: current Data API exposed-schemas setting and DB role identities behind workflow secrets.
 - Blocker: no complete reproducible production DDL in git, so testing from a clean database is not currently possible without schema restoration/export; must not pretend otherwise.
@@ -76,18 +76,18 @@ Proposed `database/migrations/20261211_p0_01_contain_client_table_access.sql`:
 
 | Collector | Workflow variable | Database path | Verified actual PostgreSQL login |
 |---|---|---|---|
-| amoCRM full/backfill/resume | `DATABASE_URL` (fallback `DATABASE_SESSION_POOLER`) | PostgreSQL, `DB_SCHEMA=public` | BLOCKED: GitHub Secret not available for introspection |
+| amoCRM full/backfill/resume | `DATABASE_URL` | PostgreSQL, `DB_SCHEMA=public` | BLOCKED: GitHub Secret not available for introspection |
 | Radist collect/map | `DATABASE_URL` | `psycopg`; raw schema `radist_raw`, mapper uses public | BLOCKED: no collector connection active in sampled `pg_stat_activity` |
 | OnlinePBX collect/map | `DATABASE_URL` | PostgreSQL | BLOCKED: no collector connection active in sampled `pg_stat_activity` |
 | Summari collect | `DATABASE_URL` | `psycopg`; public source tables | BLOCKED: no collector connection active in sampled `pg_stat_activity` |
 
-All four collector workflows reference the same GitHub secret key `DATABASE_URL`; this strongly suggests a shared login **if the same repository secret applies at runtime**, but it is not proof of the actual login identity or of separate environment overrides. The amoCRM fallback may have a different role. A read-only probe script `database/scripts/probe_collector_db_role.py` and opt-in `.github/workflows/p0-01-db-role-audit.yml` were added. It reports only PostgreSQL role names, role membership, read-only status and BYPASSRLS bit; it never prints credentials. A maintainer can run it on the branch after reviewing credentials/environment scope.
+All four collector workflows reference the same GitHub secret key `DATABASE_URL`; this strongly suggests a shared login **if the same repository secret applies at runtime**, but it is not proof of the actual login identity or of separate environment overrides. The removed fallback credential is no longer referenced by the four collector/probe workflows. A read-only probe script `database/scripts/probe_collector_db_role.py` and opt-in `.github/workflows/p0-01-db-role-audit.yml` were added. It reports only PostgreSQL role names, role membership, read-only status and BYPASSRLS bit; it never prints credentials. A maintainer can run it on the branch after reviewing credentials/environment scope.
 
 A read-only `pg_stat_activity` sample showed `authenticator`, `pgbouncer`, `postgres`, and `supabase_admin` platform sessions, but no identifiable active collector session. `current_user` from the Supabase SQL management connection is `postgres` and **does not establish the collector login**.
 
 ### Staging availability and test limitations
 
-Supabase `list_branches` returned only the default branch `main`, not a usable separate staging database. Attempting to create an isolated branch returned **cost confirmation required**, so no branch was created and no charge incurred. The current execution environment has no `supabase` CLI, `psql`, Postgres server, or Docker; local full DB migration testing is unavailable. Actual migration and SQL regression remain NOT RUN.
+Supabase `list_branches` returned only the default branch `main`. Owner requested zero-cost validation: no Supabase branch will be created. A GitHub Actions PostgreSQL 17 service-container test now recreates a **synthetic** 54-table schema; it is not production/staging schema parity. No production data is used. The current execution environment has no `supabase` CLI, `psql`, Postgres server, or Docker; execution is delegated to the new opt-in/PR GitHub Actions PostgreSQL 17 regression. Actual results must be read from its run logs; until a successful run is observed, mark NOT VERIFIED.
 
 The SQL migration was strengthened to **revoke column-level ACLs**, not only table-level grants. Existing production snapshot reports 1,434 column-level REFERENCES grants per client role across 49 tables; these are not reliably cleared by only a table-level REVOKE. The regression test now checks column-level SELECT/INSERT/UPDATE/REFERENCES as well.
 
@@ -102,3 +102,10 @@ No approval for production DDL has been recorded. PR #13 remains a **draft**. Re
 2. Establish staging and obtain any required spend approval first. Apply migration there; run SQL negative test plus end-to-end no-real-customer-data ingestion/RPC tests.
 3. Check exposed schemas and ACL/RPC default privileges in staging.
 4. Obtain explicit owner approval for the precise production migration, rollback/forward-fix, and maintenance window. The instruction to execute diagnostic tasks is **not** interpreted as permission to alter production.
+
+
+### Zero-cost isolated SQL regression
+
+A workflow `.github/workflows/p0-01-postgres-regression.yml` uses a GitHub-hosted PostgreSQL 17 service container to construct `database/tests/p0_01_fixture.sql`, apply the proposed migration, and run negative permission checks. Its fixture reproduces counts (49 public tables missing RLS, one public OnlinePBX table with RLS, four analytics tables), representative table/column grants, and analytics service role rights. **It does not reproduce actual constraints, triggers, production RPC bodies or collector connectivity.** This is a synthetic regression, not compatible staging in the full sense. Avoid spending money on Supabase branch resources. The repository is public; confirm any organizational GitHub Actions quota restrictions before workflow execution.
+
+The repository workflows for full/backfill/resume amoCRM and P0-01 role audit now use only `DATABASE_URL`. Deleting an actual stored secret is a separate GitHub repository configuration action, not achieved by editing tracked YAML. Do not print secret values.
