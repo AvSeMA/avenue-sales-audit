@@ -1,0 +1,29 @@
+name: Test mathematical calculation layer
+
+on:
+  pull_request:
+    paths:
+      - "math_layer/**"
+      - ".github/workflows/test-math-layer.yml"
+  push:
+    branches: [main]
+    paths:
+      - "math_layer/**"
+      - ".github/workflows/test-math-layer.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile calculation layer
+        run: python -m compileall -q math_layer
+      - name: Run calculation tests
+        run: python -m unittest discover -s math_layer/tests -v
