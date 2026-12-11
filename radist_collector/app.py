@@ -225,15 +225,21 @@ class Collector:
                 lower_bound = max(self.start.astimezone(timezone.utc), previous_latest.astimezone(timezone.utc) - timedelta(hours=24))
         total = 0
         previous_oldest: datetime | None = None
+        latest_seen = previous_latest
         while True:
+            # Radist returns messages newest-first and paginates history with
+            # `until`. A `since=lower_bound` request is limited to the nearest
+            # 100 newer messages, so it can silently omit the rest of a busy chat.
+            # Start at the newest available message, then walk backward until the
+            # configured boundary (or the prior checkpoint for incremental sync).
             page = await self.client.messages(
                 self.company_id,
                 chid,
-                since=as_iso(lower_bound) if cursor_time is None else None,
+                since=None,
                 until=as_iso(cursor_time) if cursor_time is not None else None,
             )
             if not page:
-                await self.save("messages", [], checkpoint_id=key, cursor=sync_mode, cursor_time=cursor_time, latest_time=previous_latest, lower_bound=lower_bound, baseline_time=baseline_time, complete=True)
+                await self.save("messages", [], checkpoint_id=key, cursor=sync_mode, cursor_time=cursor_time, latest_time=latest_seen, lower_bound=lower_bound, baseline_time=baseline_time, complete=True)
                 return total
 
             times = [parse_iso(row.get("created_at")) for row in page]
@@ -256,21 +262,23 @@ class Collector:
                 mapped = normalize_message(message, chat=chat, contact=contact, connection=con)
                 rows.append((str(mid) if mid is not None else None, message, mapped))
             page_latest = max(valid_times)
-            count = await self.save("messages", rows, checkpoint_id=key, cursor=sync_mode, cursor_time=oldest, latest_time=page_latest, lower_bound=lower_bound, baseline_time=baseline_time, complete=False)
+            if latest_seen is None or page_latest > latest_seen:
+                latest_seen = page_latest
+            count = await self.save("messages", rows, checkpoint_id=key, cursor=sync_mode, cursor_time=oldest, latest_time=latest_seen, lower_bound=lower_bound, baseline_time=baseline_time, complete=False)
             total += count
             # Save the next cursor before leaving this page. Repeated inclusive
             # boundaries are de-duplicated by message_id; a non-moving API page stops.
             if sync_mode == "initial" and oldest < lower_bound.astimezone(timezone.utc):
-                await self.save("messages", [], checkpoint_id=key, cursor=sync_mode, cursor_time=oldest, latest_time=page_latest, lower_bound=lower_bound, baseline_time=baseline_time, complete=True)
+                await self.save("messages", [], checkpoint_id=key, cursor=sync_mode, cursor_time=oldest, latest_time=latest_seen, lower_bound=lower_bound, baseline_time=baseline_time, complete=True)
                 return total
             if sync_mode == "incremental" and previous_latest is not None and oldest < previous_latest.astimezone(timezone.utc):
-                await self.save("messages", [], checkpoint_id=key, cursor=sync_mode, cursor_time=oldest, latest_time=page_latest, lower_bound=lower_bound, baseline_time=baseline_time, complete=True)
+                await self.save("messages", [], checkpoint_id=key, cursor=sync_mode, cursor_time=oldest, latest_time=latest_seen, lower_bound=lower_bound, baseline_time=baseline_time, complete=True)
                 return total
             previous_oldest = oldest
             cursor_time = oldest
             if len(page) < 100:
                 # The response is exhausted for this chat's available history.
-                await self.save("messages", [], checkpoint_id=key, cursor=sync_mode, cursor_time=cursor_time, latest_time=page_latest, lower_bound=lower_bound, baseline_time=baseline_time, complete=True)
+                await self.save("messages", [], checkpoint_id=key, cursor=sync_mode, cursor_time=cursor_time, latest_time=latest_seen, lower_bound=lower_bound, baseline_time=baseline_time, complete=True)
                 return total
 
     async def collect_messages(self, connections: dict[str, dict[str, Any]], mode: str) -> None:
