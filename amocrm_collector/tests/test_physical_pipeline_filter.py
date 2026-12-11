@@ -5,7 +5,7 @@ from contextlib import redirect_stderr
 
 from amocrm_collector.api import AmoCRMError
 
-from amocrm_collector.app import collect_contact_chats, collect_filtered, collect_physical_leads, collect_resource, related_queries, resources, resume_talks
+from amocrm_collector.app import CollectionIncomplete, collect_contact_chats, collect_filtered, collect_physical_leads, collect_resource, related_queries, resources, resume_talks
 
 
 class FakeAPI:
@@ -126,7 +126,7 @@ class PhysicalPipelineFilterTests(unittest.TestCase):
         )
         self.assertTrue(all("filter[entity_id][]" not in call[3] for call in api.calls))
 
-    def test_unlinked_talk_channel_warns_and_allows_collection_to_finish(self):
+    def test_unlinked_talk_channel_warns_and_never_marks_complete(self):
         api, store = UnlinkedTalkAPI(), FakeStore()
         relations = {
             "leads": {"1"},
@@ -136,13 +136,12 @@ class PhysicalPipelineFilterTests(unittest.TestCase):
         }
         warning = io.StringIO()
 
-        with redirect_stderr(warning):
-            count, rows = asyncio.run(collect_filtered(
+        with redirect_stderr(warning), self.assertRaises(CollectionIncomplete):
+            asyncio.run(collect_filtered(
                 api, store, "talks", related_queries("talks", relations)
             ))
 
-        self.assertEqual((count, rows), (0, []))
-        self.assertEqual(store.completed, ["talks"])
+        self.assertNotIn("talks", store.completed)
         self.assertIn("канал не подключён", warning.getvalue())
 
     def test_resume_talks_refreshes_only_deal_scope_before_talks_api(self):
@@ -216,10 +215,24 @@ class PhysicalPipelineFilterTests(unittest.TestCase):
             "customers": set(),
         }
 
-        asyncio.run(collect_filtered(api, store, "tasks", related_queries("tasks", relations)))
+        self.assertEqual(related_queries("tasks", relations), [])
+        self.assertEqual(related_queries("tasks_notes", relations), [])
+        asyncio.run(collect_filtered(api, store, "leads_notes", related_queries("leads_notes", relations)))
 
         self.assertEqual(len(api.calls), 5)
         self.assertEqual(api.max_active, 3)
+
+    def test_completed_batches_are_skipped_on_resume(self):
+        class CheckpointStore(FakeStore):
+            def batch_complete(self, name, query):
+                return query["ids"] == ["1"]
+            def mark_batch_complete(self, name, query):
+                self.completed.append(tuple(query["ids"]))
+        api, store = FakeAPI(), CheckpointStore()
+        asyncio.run(collect_filtered(api, store, "events", [("api/v4/events", "events", {"filter[entity]":"lead","_ids":["1","2"]},1)]))
+        self.assertEqual(len(api.calls),1)
+        self.assertEqual(api.calls[0][3]["filter[entity_id][]"],["2"])
+        self.assertIn(("2",),store.completed)
 
 
 if __name__ == "__main__":
