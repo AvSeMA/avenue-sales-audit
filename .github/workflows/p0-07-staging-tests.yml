@@ -63,3 +63,11 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_sales_fact_writer_pg.py' -v
         env:
           P0_07_ISOLATED_PG: '1'
+      - run: python -m unittest discover -s tests -p 'test_sales_fact_dimensions.py' -v
+      - run: python -m unittest discover -s tests -p 'test_sales_missing_history_e2e.py' -v
+      - run: |
+          psql -v ON_ERROR_STOP=1 -f tests/fixtures/p0_07_final_schema.sql
+          psql -v ON_ERROR_STOP=1 -f database/staging/p0_07_versioned_fact_grain.sql
+      - run: python -m unittest discover -s tests -p 'test_sales_final_writer_pg.py' -v
+        env:
+          P0_07_ISOLATED_PG: '1'
