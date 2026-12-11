@@ -15,7 +15,7 @@ type DashboardData = {
   source_event_count: number;
   metrics_available: boolean;
   filters: Record<string, string>;
-  metrics: Record<string, number | null> | null;
+  metrics: Record<string, number | boolean | null> | null;
   events: Row[];
   daily: Row[];
   services: Row[];
