@@ -85,7 +85,7 @@ class SupabaseRestReader:
             request = urllib.request.Request(url, headers=headers, method="GET")
             try:
                 with urllib.request.urlopen(request, timeout=60) as response:
-                    payload = json.loads(response.read().decode("utf-8"))
+                    payload = json.loads(response.read().decode("utf-8"), parse_float=__import__("decimal").Decimal)
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")[:1200]
                 raise SalesDataUnavailable(f"Supabase GET {schema}.{table} failed ({exc.code}): {detail}") from exc
@@ -208,7 +208,7 @@ def _values_at(
         changed_at = row.get("f_085_data_i_vremya_izmeneniya_at")
         if changed_at and _dt(changed_at, "custom-field change timestamp") > at:
             later_changes.append(row)
-    for row in sorted(later_changes, key=lambda item: item.get("f_085_data_i_vremya_izmeneniya_at") or "", reverse=True):
+    for row in sorted(later_changes, key=lambda item: _dt(item.get("f_085_data_i_vremya_izmeneniya_at"), "history timestamp"), reverse=True):
         before_id = row.get("f_096_predydushchee_znachenie_polya_id")
         before_value = row.get("f_096_predydushchee_znachenie_polya")
         state = _json_values(before_id if before_id not in (None, "") else before_value)
@@ -231,7 +231,7 @@ def _area_at(
         changed_at = row.get("f_085_data_i_vremya_izmeneniya_at")
         if changed_at and _dt(changed_at, "area change timestamp") > at:
             later_changes.append(row)
-    for row in sorted(later_changes, key=lambda item: item.get("f_085_data_i_vremya_izmeneniya_at") or "", reverse=True):
+    for row in sorted(later_changes, key=lambda item: _dt(item.get("f_085_data_i_vremya_izmeneniya_at"), "history timestamp"), reverse=True):
         value = row.get("f_096_predydushchee_znachenie_polya")
     return value
 
@@ -246,10 +246,11 @@ def _owner_at(deal_row: Mapping[str, Any], deal_history: Sequence[Mapping[str, A
         old_owner = row.get("f_089_predydushchiy_otvetstvennyy_id")
         new_owner = row.get("f_090_novyy_otvetstvennyy_id")
         if changed_at and old_owner not in (None, "") and new_owner not in (None, "") and _dt(changed_at, "owner change timestamp") > at:
-            later_changes.append((changed_at, str(old_owner), str(new_owner)))
+            later_changes.append((_dt(changed_at, "owner change timestamp"), str(old_owner), str(new_owner)))
     for _, old_owner, new_owner in sorted(later_changes, reverse=True):
-        if owner in (None, new_owner):
-            owner = old_owner
+        if owner != new_owner:
+            return None
+        owner = old_owner
     return owner
 
 
@@ -335,7 +336,7 @@ def normalize_sales_deals(
         events: list[SalesStageEvent] = []
         raw_events = sorted(
             history_by_deal.get(deal_id, []),
-            key=lambda item: (item.get("f_085_data_i_vremya_izmeneniya_at") or "", str(item.get("f_083_id_sobytiya_izmeneniya_sdelki") or "")),
+            key=lambda item: (_dt(item.get("f_085_data_i_vremya_izmeneniya_at"), "history timestamp"), str(item.get("f_083_id_sobytiya_izmeneniya_sdelki") or "")),
         )
         for item in raw_events:
             stage_id = item.get("f_088_novyy_etap_id")
@@ -382,7 +383,7 @@ def normalize_sales_deals(
             deal_id=deal_id,
             pipeline_id=PIPELINE_ID,
             created_at=created_at,
-            created_responsible_id=None,
+            created_responsible_id=_owner_at(row, raw_events, created_at),
             current_budget=row.get("f_024_byudzhet_sdelki"),
             events=tuple(events),
             history_complete=history_complete,
