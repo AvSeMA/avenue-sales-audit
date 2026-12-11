@@ -65,13 +65,8 @@ def _reassign_typed_record_id(conn: Any, table: Any, identity: Any, key: str, re
         raise RuntimeError(f"Не найдена строка {key} для переназначения record_id.")
 
 
-def _ensure_record_id_sequence(conn: Any) -> int:
-    """Advance the unified record sequence past legacy typed-table IDs.
-
-    The approved source tables predate source_records in production. Their
-    record_id values must remain stable, so the shared sequence must start
-    above every existing typed ID before source_records rows are allocated.
-    """
+def _record_id_sequence_state(conn: Any) -> tuple[str, int, bool, int]:
+    """Read the shared sequence and the highest current parent/typed ID."""
     sequence_name = conn.execute(
         "SELECT pg_get_serial_sequence('public.source_records', 'record_id')"
     ).fetchone()[0]
@@ -107,6 +102,17 @@ def _ensure_record_id_sequence(conn: Any) -> int:
     floor = _record_id_sequence_floor(
         sequence_value, sequence_called, source_record_max, typed_record_maxima
     )
+    return sequence_name, sequence_value, sequence_called, floor
+
+
+def _ensure_record_id_sequence(conn: Any) -> int:
+    """Advance the unified record sequence past legacy typed-table IDs.
+
+    The approved source tables predate source_records in production. Their
+    record_id values must remain stable, so the shared sequence must start
+    above every existing typed ID before source_records rows are allocated.
+    """
+    sequence_name, sequence_value, sequence_called, floor = _record_id_sequence_state(conn)
     if floor > 0 and (not sequence_called or floor > sequence_value):
         conn.execute("SELECT setval(%s::regclass,%s,true)", (sequence_name, floor))
     return floor
@@ -465,18 +471,22 @@ def run(start_date: str) -> dict[str, int]:
         for contact_id, raw in contact_rows:
             if str(contact_id) in client_raw and isinstance(raw, dict):
                 client_raw[str(contact_id)] = raw
-        # Briefly serialize the sequence-floor repair with source_record writers.
-        # The expensive mapping transaction must not hold a table-wide lock on
-        # source_records: that blocks unrelated collectors for the full run.
-        with conn.transaction():
-            conn.execute(
-                sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE")
-                .format(sql.Identifier("public", "source_records"))
-            )
-            counts["record_id_sequence_floor"] = _ensure_record_id_sequence(conn)
-        # psycopg started an implicit outer transaction for the staging reads;
-        # the context above is therefore nested until this explicit commit.
-        # Commit now so the short source_records lock is actually released.
+        # A current sequence needs no global table lock, so other collectors can
+        # continue writing source_records during the RADIST mapping transaction.
+        sequence_name, sequence_value, sequence_called, sequence_floor = _record_id_sequence_state(conn)
+        if not sequence_called or sequence_value < sequence_floor:
+            # Only repair under a short table lock when the sequence actually
+            # trails legacy IDs. This prevents a concurrent nextval collision.
+            with conn.transaction():
+                conn.execute(
+                    sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE")
+                    .format(sql.Identifier("public", "source_records"))
+                )
+                counts["record_id_sequence_floor"] = _ensure_record_id_sequence(conn)
+        else:
+            counts["record_id_sequence_floor"] = sequence_floor
+        # psycopg started an implicit outer transaction for staging reads; end
+        # it here so any sequence lock acquired above is actually released.
         conn.commit()
 
         # The shared sequence is now above all pre-existing typed IDs, so new
