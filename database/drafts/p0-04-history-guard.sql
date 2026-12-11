@@ -1,0 +1,40 @@
+-- Draft: owner-only legacy rekey; routine ETL cannot bypass snapshots.
+BEGIN;
+CREATE OR REPLACE FUNCTION public.preserve_source_record_history()
+RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+DECLARE history_table text; snapshot jsonb; next_version integer;
+BEGIN
+ IF TG_OP='DELETE' THEN RAISE EXCEPTION 'Source records are retained'; END IF;
+ IF OLD.update_policy='A2' THEN RAISE EXCEPTION 'A2 event records are append-only'; END IF;
+ IF OLD.record_id IS DISTINCT FROM NEW.record_id OR OLD.section_id IS DISTINCT FROM NEW.section_id OR OLD.update_policy IS DISTINCT FROM NEW.update_policy OR OLD.record_key IS DISTINCT FROM NEW.record_key OR OLD.record_kind IS DISTINCT FROM NEW.record_kind THEN
+   RAISE EXCEPTION 'Source identity and update policy are immutable';
+ END IF;
+ SELECT storage_table INTO history_table FROM public.field_registry WHERE section_id=OLD.section_id ORDER BY registry_id LIMIT 1;
+ IF history_table IS NOT NULL THEN
+   EXECUTE format('SELECT to_jsonb(t) FROM public.%I t WHERE record_id=$1',history_table) INTO snapshot USING OLD.record_id;
+ END IF;
+ SELECT COALESCE(MAX(version_no),0)+1 INTO next_version FROM public.source_record_versions WHERE record_id=OLD.record_id;
+ INSERT INTO public.source_record_versions(record_id,version_no,source_updated_at,content_hash,raw_payload,normalized_snapshot)
+ VALUES(OLD.record_id,next_version,OLD.source_updated_at,md5(OLD.raw_payload::text || COALESCE(snapshot::text,'')),OLD.raw_payload,COALESCE(snapshot,'{}'::jsonb));
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE FUNCTION public.snapshot_source_section_row()
+RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+DECLARE source_policy text; old_payload jsonb; source_updated timestamptz; next_version integer;
+BEGIN
+ IF TG_OP='DELETE' THEN RAISE EXCEPTION 'Section rows are retained'; END IF;
+ IF to_jsonb(OLD)=to_jsonb(NEW) THEN RETURN NEW; END IF;
+ IF OLD.record_id IS DISTINCT FROM NEW.record_id THEN
+   RAISE EXCEPTION 'Legacy rekey requires separate owner maintenance';
+ END IF;
+ SELECT update_policy,raw_payload,source_updated_at INTO STRICT source_policy,old_payload,source_updated
+ FROM public.source_records WHERE record_id=OLD.record_id FOR UPDATE;
+ IF source_policy='A2' THEN RAISE EXCEPTION 'A2 event rows are append-only'; END IF;
+ SELECT COALESCE(MAX(version_no),0)+1 INTO next_version FROM public.source_record_versions WHERE record_id=OLD.record_id;
+ INSERT INTO public.source_record_versions(record_id,version_no,source_updated_at,content_hash,raw_payload,normalized_snapshot)
+ VALUES(OLD.record_id,next_version,source_updated,md5(COALESCE(old_payload::text,'') || to_jsonb(OLD)::text),COALESCE(old_payload,'{}'::jsonb),to_jsonb(OLD));
+ -- No caller-controlled GUC, no recursive parent update.
+ RETURN NEW;
+END $$;
+-- Invoker functions: history INSERT remains necessary, cannot claim tamper-proof history.
+COMMIT;
