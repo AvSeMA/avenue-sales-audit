@@ -474,6 +474,10 @@ def run(start_date: str) -> dict[str, int]:
                 .format(sql.Identifier("public", "source_records"))
             )
             counts["record_id_sequence_floor"] = _ensure_record_id_sequence(conn)
+        # psycopg started an implicit outer transaction for the staging reads;
+        # the context above is therefore nested until this explicit commit.
+        # Commit now so the short source_records lock is actually released.
+        conn.commit()
 
         # The shared sequence is now above all pre-existing typed IDs, so new
         # source_record IDs remain collision-free without locking the global
