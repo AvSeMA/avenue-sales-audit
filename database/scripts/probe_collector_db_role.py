@@ -23,8 +23,9 @@ def main() -> int:
 
     # Never print the URL, host, user credentials or raw exception (may contain host).
     try:
-        with psycopg.connect(url, connect_timeout=10, options="-c default_transaction_read_only=on") as conn:
+        with psycopg.connect(url, connect_timeout=10) as conn:
             with conn.cursor() as cur:
+                cur.execute("SET TRANSACTION READ ONLY")
                 cur.execute(
                     """
                     SELECT current_user, session_user, current_setting('transaction_read_only'),
@@ -35,6 +36,8 @@ def main() -> int:
                     """
                 )
                 effective, login, read_only, bypass, anon, auth, service = cur.fetchone()
+                if read_only != "on":
+                    raise RuntimeError("Read-only verification failed")
                 # PostgreSQL role names are identifiers, not credentials.
                 print(f"effective_role={effective} login_role={login} transaction_read_only={read_only}")
                 print(f"bypassrls={bypass} member_anon={anon} member_authenticated={auth} member_service_role={service}")
