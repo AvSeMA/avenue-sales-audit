@@ -1,0 +1,47 @@
+name: P0-01 Data API schema inventory
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/p0-01-data-api-inventory.yml'
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      MANAGEMENT_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+      ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+    steps:
+      - name: Read configuration or probe invalid profile
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request, urllib.error
+          ref = 'yhiigmcaejbkeqprzyvi'
+          def request(url, headers):
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=15) as r:
+                      return r.status, json.load(r)
+              except urllib.error.HTTPError as e:
+                  try: return e.code, json.load(e)
+                  except Exception: return e.code, {}
+          token = os.environ.get('MANAGEMENT_TOKEN')
+          if token:
+              status, body = request(f'https://api.supabase.com/v1/projects/{ref}/postgrest', {'Authorization': 'Bearer '+token})
+              print('Management HTTP:', status)
+              if status == 200 and isinstance(body, dict):
+                  for name in ('db_schema', 'db_schemas'):
+                      if name in body:
+                          print('Configured schemas:', json.dumps(body[name]))
+                          raise SystemExit(0)
+          key = os.environ.get('PUBLISHABLE_KEY') or os.environ.get('ANON_KEY')
+          if key:
+              status, body = request(f'https://{ref}.supabase.co/rest/v1/p0_01_nonexistent_probe?limit=0', {'apikey':key,'Accept-Profile':'p0_01_nonexistent_schema_probe'})
+              print('Data API HTTP:',status)
+              if isinstance(body,dict) and body.get('code')=='PGRST106':
+                  print('PGRST106:',body.get('message'))
+                  raise SystemExit(0)
+          print('BLOCKED: no usable existing Management or publishable/anon key; no config established.')
+          raise SystemExit(1)
+          PY
