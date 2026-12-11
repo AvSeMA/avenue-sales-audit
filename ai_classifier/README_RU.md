@@ -8,6 +8,8 @@
 
 Production Supabase пока не готов к выборке: `source_records` содержит Summari (раздел 26) и OnlinePBX (раздел 33), но не записи классификационного контура 27–30. Поля раздела 30 в `field_registry` всё ещё помечены `verification_status=check`, `implementation_status=not_started`. Поэтому данный адаптер сейчас вернёт неполный контекст, а `PostgresStore` блокирует платную запись до принятия полей. Код не меняет production-схему и не запускает сборщики.
 
+Перед запуском dry-run можно выполнить агрегированный preflight через GitHub Actions → `AI classifier source preflight`. Workflow выполняет только SELECT в сессии PostgreSQL с `default_transaction_read_only=on`, выводит количества звонков/связей и статусы раздела 30 без текстов, телефонов, ID звонков или содержимого CRM. Если проверка находит неполные карты или непринятые поля, workflow завершается кодом 2; это ожидаемый блокирующий сигнал, а не ошибка данных.
+
 Поля каждой JSONL строки: `source_record_id` (ID первичной строки Summari в `source_records`), `call_id`, `is_missed`, `call_summary`, `transcript_text`, `direction`, `manager_id`, `call_at`, `talk_time`, исторические поля CRM (`has_open_deal`, `has_successful_deal_350d`, `client_history_complete`, `days_until_cleaning` и др.). CLI передаёт модели только allowlisted контекст; исходные raw payload и персональные идентификаторы не входят в запрос.
 
 ## Проверка без платного вызова
