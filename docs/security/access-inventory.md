@@ -355,3 +355,14 @@ Owner agreed to proceed with controlled collector verification and a separate sc
 
 ### Managed supabase_admin defaults: platform limitation verified (2026-12-11)
 Live SQL confirms current/session user postgres, not superuser, not a member of supabase_admin; supabase_admin is superuser. Its public default ACL grants anon/authenticated/service_role table privileges (8 each), sequence privileges (3 each), function EXECUTE; implicit global PUBLIC function EXECUTE also remains. Supabase explicitly documents that customers cannot change these defaults or assume this reserved role: https://supabase.com/kb/troubleshooting/cant-change-the-default-privileges-of-supabase_admin-in-the-public-schema-448af9 (updated 2026-11-04). Supported mitigation: harden postgres defaults and keep extensions out of public. Live verification: all 54 tables, 9 sequences and 29 functions in public/analytics owned by postgres; no extensions in public or analytics (pg_stat_statements, pgcrypto, uuid-ossp in extensions; plpgsql in pg_catalog; supabase_vault in vault). postgres default ACL contains no anon/authenticated/PUBLIC grants in global/public/analytics; global function EXECUTE restricted to postgres; analytics service_role table CRUD and sequence SELECT/USAGE preserved. No DDL necessary. Status: supported mitigation PASS; literal modification of managed defaults BLOCKED by platform, residual risk if future extensions are installed in public. Require future extensions outside public and repeat owner/default ACL checks after schema changes; owner acceptance required for closing literal criterion as not applicable. No production changes.
+
+### Deferred work register — collector acceptance and scheduling (owner request)
+
+| ID | Deferred work | Status | Acceptance evidence |
+| --- | --- | --- | --- |
+| P0-01/3.5 | Controlled production runs of all four collectors | OPEN / BLOCKED | Four new successful workflow runs and corresponding ingestion_runs after migration; bounded inputs agreed. |
+| P0-01/3.6 | Verify Supabase access during actual collection | OPEN | No database ACL, RLS or permission errors in the four real runs. |
+| P0-01/3.7 | Confirm data persistence | OPEN | Reconcile records_seen, records_saved and persisted source rows for each run; explain any zero result. |
+| P0-01/3.8 | Implement automatic collector scheduling | OPEN | Separate issue #15 and reviewed PR; safe incremental checkpoints, concurrency protection, approved cadence and resource limits; successful scheduled smoke. |
+
+Tracking: https://github.com/AvSeMA/avenue-sales-audit/issues/15. IDs above are local register references, not new roadmap priorities. Production dispatch remains unavailable through the connected GitHub interface; schedule not approved or enabled. No production changes.
