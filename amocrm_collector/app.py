@@ -144,6 +144,8 @@ async def collect_filtered(
     """Collect related rows with bounded parallel ID batches and deduplicate them."""
     store.mark_started(name)
     seen: dict[str, dict[str, Any]] = {}
+    count = 0
+    incomplete = False
     parallelism = max(1, int(getattr(api, "max_concurrency", 1)))
     for path, collection, params, chunk_size in queries:
         # _ids and _contact_ids are local controls, never API query parameters.
@@ -159,7 +161,8 @@ async def collect_filtered(
         for offset in range(0, len(batches), parallelism):
             window = batches[offset : offset + parallelism]
 
-            async def fetch_batch(batch: list[str]) -> None:
+            async def fetch_batch(batch: list[str]) -> dict[str, dict[str, Any]]:
+                batch_rows: dict[str, dict[str, Any]] = {}
                 query_params = dict(base_params)
                 query_params[id_filter] = batch
                 if cutoff is not None and collection == "events":
@@ -171,11 +174,19 @@ async def collect_filtered(
                     for row in rows:
                         key = entity_id(row)
                         if key is not None:
-                            seen[key] = row
+                            batch_rows[key] = row
+                return batch_rows
 
             batch_results = await asyncio.gather(
                 *(fetch_batch(batch) for batch in window), return_exceptions=True
             )
+            window_rows = {}
+            for result in batch_results:
+                if isinstance(result, dict):
+                    window_rows.update(result)
+            if window_rows:
+                count += store.upsert_page(name, list(window_rows.values()))
+                seen.update(window_rows)
             errors = [result for result in batch_results if isinstance(result, BaseException)]
             if errors:
                 unavailable_talk_errors = [
@@ -188,6 +199,7 @@ async def collect_filtered(
                 if other_errors:
                     raise other_errors[0]
                 if unavailable_talk_errors:
+                    incomplete = True
                     print(
                         "ПРЕДУПРЕЖДЕНИЕ: amoCRM /api/v4/talks пропущен: канал не подключён "
                         "к клиенту; сведения о сообщениях берутся только из других доступных API.",
@@ -197,8 +209,10 @@ async def collect_filtered(
             if callable(heartbeat):
                 heartbeat()
     rows = list(seen.values())
-    count = store.upsert_page(name, rows)
-    store.mark_complete(name)
+    if not incomplete:
+        store.mark_complete(name)
+    else:
+        raise RuntimeError('talks channel unavailable; collection incomplete')
     return count, rows
 
 
@@ -413,14 +427,18 @@ async def run(mode: str, env: dict[str, str] | None = None,
             probe = store.get_state("contacts")
             effective_mode = "incremental" if probe and probe[1] else "full"
         try:
-            if resume_from == "talks":
-                results = await resume_talks(api, store, cutoff)
-            elif resume_from is not None:
-                raise ValueError(f"Неизвестная точка продолжения: {resume_from}")
-            else:
-                results = await collect_all(api, store, effective_mode, cutoff)
-        except Exception as exc:
-            store.finish_run(run_id, "failed", 0, {"error": str(exc)})
+            async with asyncio.timeout(float(env.get("AMOCRM_SOFT_TIMEOUT_SECONDS", "9600"))):
+                if resume_from == "talks":
+                    results = await resume_talks(api, store, cutoff)
+                elif resume_from is not None:
+                    raise ValueError("Unsupported resume stage")
+                else:
+                    results = await collect_all(api, store, effective_mode, cutoff)
+        except (TimeoutError, asyncio.CancelledError):
+            store.finish_run(run_id, "partial", 0, {"reason": "interrupted"})
+            raise
+        except Exception:
+            store.finish_run(run_id, "failed", 0, {"reason": "collector_error"})
             raise
         total = sum(results.values())
         store.finish_run(run_id, "succeeded", total, {
