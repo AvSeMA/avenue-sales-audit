@@ -16,7 +16,7 @@ from typing import Any
 
 from .mapper import MappedRecord, map_record
 
-ALLOWED_SECTION_IDS = frozenset(range(1, 15))
+ALLOWED_SECTION_IDS = frozenset({1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14})
 ALLOWED_TABLE = re.compile(r"^src_(?:0[1-9]|1[0-4])_amocrm_[a-z0-9_]+$")
 
 # API resources are mapped to the document sections whose fields describe them.
@@ -619,7 +619,7 @@ class AmoCRMMapperStore:
                    fr.physical_columns, fr.update_policy
             FROM public.field_sections fs
             JOIN public.field_registry fr USING (section_id)
-            WHERE fs.source_name = 'amoCRM' AND fs.section_id BETWEEN 1 AND 14
+            WHERE fs.source_name = 'amoCRM' AND fs.section_id BETWEEN 1 AND 14 AND fs.section_id NOT IN (8,9)
         """).fetchall()
         if not rows:
             raise RuntimeError("В public.field_registry нет утверждённой карты полей amoCRM")
@@ -660,7 +660,7 @@ class AmoCRMMapperStore:
             FROM public.record_identity_fields rif
             JOIN public.field_registry fr ON fr.section_id=rif.section_id AND fr.registry_id=rif.registry_id
             JOIN public.field_sections fs ON fs.section_id=rif.section_id
-            WHERE fs.source_name='amoCRM' AND fs.section_id BETWEEN 1 AND 14
+            WHERE fs.source_name='amoCRM' AND fs.section_id BETWEEN 1 AND 14 AND fs.section_id NOT IN (8,9)
         """).fetchall()
         for section_id, field_number, registry_id in identity_rows:
             self.identity_registry.setdefault(int(section_id), set()).add(int(registry_id))
@@ -794,37 +794,16 @@ class AmoCRMMapperStore:
         updated_at = _source_timestamp(raw.get("updated_at"))
         if existing_record_id is not None:
             if policy == "A2":
-                if self.fill_missing:
-                    row = self.conn.execute("""
-                    INSERT INTO public.source_records
-                        (record_id,section_id,record_kind,record_key,identity_origin,
-                         external_record_id,key_registry_id,update_policy,raw_payload,
-                         source_created_at,source_updated_at,timezone_resolution)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
-                    ON CONFLICT (record_id) DO UPDATE
-                        SET raw_payload=CASE WHEN source_records.raw_payload='{}'::jsonb
-                                             THEN EXCLUDED.raw_payload ELSE source_records.raw_payload END,
-                            source_created_at=COALESCE(source_records.source_created_at,EXCLUDED.source_created_at),
-                            source_updated_at=COALESCE(source_records.source_updated_at,EXCLUDED.source_updated_at)
-                    WHERE source_records.section_id=EXCLUDED.section_id
-                      AND source_records.record_kind=EXCLUDED.record_kind
-                      AND (source_records.raw_payload='{}'::jsonb
-                           OR source_records.source_created_at IS NULL
-                           OR source_records.source_updated_at IS NULL)
-                    RETURNING record_id,section_id,record_kind
-                    """, (existing_record_id, section_id, entity_type, record_key, identity_origin,
-                          external_record_id, key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
-                else:
-                    row = self.conn.execute("""
-                    INSERT INTO public.source_records
-                        (record_id,section_id,record_kind,record_key,identity_origin,
-                         external_record_id,key_registry_id,update_policy,raw_payload,
-                         source_created_at,source_updated_at,timezone_resolution)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
-                    ON CONFLICT (record_id) DO NOTHING
-                    RETURNING record_id,section_id,record_kind
-                """, (existing_record_id, section_id, entity_type, record_key, identity_origin,
-                      external_record_id, key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+                row = self.conn.execute("""
+                INSERT INTO public.source_records
+                    (record_id,section_id,record_kind,record_key,identity_origin,
+                     external_record_id,key_registry_id,update_policy,raw_payload,
+                     source_created_at,source_updated_at,timezone_resolution)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
+                ON CONFLICT (record_id) DO NOTHING
+                RETURNING record_id,section_id,record_kind
+            """, (existing_record_id, section_id, entity_type, record_key, identity_origin,
+                  external_record_id, key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
                 if row is None:
                     row = self.conn.execute(
                         "SELECT record_id,section_id,record_kind FROM public.source_records WHERE record_id=%s",
@@ -884,35 +863,16 @@ class AmoCRMMapperStore:
             return int(row[0])
 
         if policy == "A2":
-            if self.fill_missing:
-                row = self.conn.execute("""
-                INSERT INTO public.source_records
-                    (section_id,record_kind,record_key,identity_origin,external_record_id,
-                     key_registry_id,update_policy,raw_payload,source_created_at,source_updated_at,
-                     timezone_resolution)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
-                ON CONFLICT (section_id,record_kind,record_key) WHERE analysis_run_id IS NULL
-                DO UPDATE SET raw_payload=CASE WHEN source_records.raw_payload='{}'::jsonb
-                                               THEN EXCLUDED.raw_payload ELSE source_records.raw_payload END,
-                              source_created_at=COALESCE(source_records.source_created_at,EXCLUDED.source_created_at),
-                              source_updated_at=COALESCE(source_records.source_updated_at,EXCLUDED.source_updated_at)
-                WHERE source_records.raw_payload='{}'::jsonb
-                   OR source_records.source_created_at IS NULL
-                   OR source_records.source_updated_at IS NULL
-                RETURNING record_id
-                """, (section_id, entity_type, record_key, identity_origin, external_record_id,
-                      key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
-            else:
-                row = self.conn.execute("""
-                INSERT INTO public.source_records
-                    (section_id,record_kind,record_key,identity_origin,external_record_id,
-                     key_registry_id,update_policy,raw_payload,source_created_at,source_updated_at,
-                     timezone_resolution)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
-                ON CONFLICT (section_id,record_kind,record_key) WHERE analysis_run_id IS NULL DO NOTHING
-                RETURNING record_id
-            """, (section_id, entity_type, record_key, identity_origin, external_record_id,
-                  key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+            row = self.conn.execute("""
+            INSERT INTO public.source_records
+                (section_id,record_kind,record_key,identity_origin,external_record_id,
+                 key_registry_id,update_policy,raw_payload,source_created_at,source_updated_at,
+                 timezone_resolution)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'unix_epoch')
+            ON CONFLICT (section_id,record_kind,record_key) WHERE analysis_run_id IS NULL DO NOTHING
+            RETURNING record_id
+        """, (section_id, entity_type, record_key, identity_origin, external_record_id,
+              key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
             if row is None:
                 row = self.conn.execute("""
                     SELECT record_id FROM public.source_records
@@ -1030,7 +990,7 @@ class AmoCRMMapperStore:
             )
         payload["record_id"] = source_record_id
         if found:
-            if self.section_policy.get(section_id) == "A2" and not self.fill_missing:
+            if self.section_policy.get(section_id) == "A2":
                 return
             updates = {k: v for k, v in payload.items() if k not in {"record_id", "section_id"}}
             if updates:
@@ -1069,6 +1029,8 @@ class AmoCRMMapperStore:
     def upsert_page(self, source_type: str, rows: list[dict[str, Any]]) -> int:
         if not rows:
             return 0
+        if source_type in {"tasks", "tasks_notes", "task_types", "events_task"}:
+            raise ValueError("Task collection is outside the approved business scope")
         minimal = source_type == "contacts_minimal"
         if minimal:
             source_type = "contacts"
@@ -1084,10 +1046,12 @@ class AmoCRMMapperStore:
                     logical_entity = record.entity_type
                     if logical_entity == "events":
                         raw_type = str(record.fields.get("entity_type") or "").lower()
-                        section_id = {"lead": 4, "contact": 5, "task": 9}.get(raw_type)
+                        if raw_type == "task":
+                            continue
+                        section_id = {"lead": 4, "contact": 5}.get(raw_type)
                     else:
                         section_id = _SECTION_BY_ENTITY.get(logical_entity)
-                    if section_id is None:
+                    if section_id not in ALLOWED_SECTION_IDS:
                         raise RuntimeError(f"Для amoCRM-сущности {logical_entity!r} нет документированной таблицы")
                     values = _doc_values(record, section_id)
                     if minimal:
