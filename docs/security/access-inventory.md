@@ -109,3 +109,10 @@ No approval for production DDL has been recorded. PR #13 remains a **draft**. Re
 A workflow `.github/workflows/p0-01-postgres-regression.yml` uses a GitHub-hosted PostgreSQL 17 service container to construct `database/tests/p0_01_fixture.sql`, apply the proposed migration, and run negative permission checks. Its fixture reproduces counts (49 public tables missing RLS, one public OnlinePBX table with RLS, four analytics tables), representative table/column grants, and analytics service role rights. **It does not reproduce actual constraints, triggers, production RPC bodies or collector connectivity.** This is a synthetic regression, not compatible staging in the full sense. Avoid spending money on Supabase branch resources. The repository is public; confirm any organizational GitHub Actions quota restrictions before workflow execution.
 
 The repository workflows for full/backfill/resume amoCRM and P0-01 role audit now use only `DATABASE_URL`. Deleting an actual stored secret is a separate GitHub repository configuration action, not achieved by editing tracked YAML. Do not print secret values.
+
+
+### Actual isolated CI result
+
+- GitHub Actions run [48792439429](https://github.com/AvSeMA/avenue-sales-audit/actions/runs/48792439429) completed **SUCCESS** at 2026-12-11 13:29 UTC (commit `54d8248e4acd9ecde6b59ac9b116000fb8468d71`).
+- Passed: PostgreSQL 17 container setup, creation of a synthetic 54-table schema, migration execution, table and column effective privilege negative tests, analytics `service_role` checks.
+- These are valid fixture-level checks. Real collector login roles, complete production DDL, production-specific RPC after migration and end-to-end staging workload behaviour remain **BLOCKED / NOT VERIFIED**. Production remains unchanged.
