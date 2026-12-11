@@ -27,3 +27,21 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+        env:
+          SUPABASE_URL: http://127.0.0.1:54321
+          SUPABASE_ANON_KEY: synthetic-anon-only
+          SUPABASE_SERVICE_ROLE_KEY: synthetic-server-only
+      - name: Check client bundle with synthetic server key
+        env:
+          SUPABASE_URL: http://127.0.0.1:54321
+          SUPABASE_ANON_KEY: synthetic-anon-only
+          SUPABASE_SERVICE_ROLE_KEY: P0_03_SERVER_CANARY_NOT_A_REAL_SECRET
+        run: |
+          npm run build
+          test -d .next/static
+          if grep -R -F -q "$SUPABASE_SERVICE_ROLE_KEY" .next/static; then
+            echo "Server key found in client assets"
+            exit 1
+          fi
