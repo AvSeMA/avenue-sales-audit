@@ -68,3 +68,37 @@ Proposed `database/migrations/20261211_p0_01_contain_client_table_access.sql`:
 - Blocker: no complete reproducible production DDL in git, so testing from a clean database is not currently possible without schema restoration/export; must not pretend otherwise.
 
 **Definition of Done remains BLOCKED** until migration tested with staging workloads, all client operations denied, consumers preserved, and owner signs off on rollout.
+
+
+## Follow-up verification (2026-12-11)
+
+### Collector identity resolution
+
+| Collector | Workflow variable | Database path | Verified actual PostgreSQL login |
+|---|---|---|---|
+| amoCRM full/backfill/resume | `DATABASE_URL` (fallback `DATABASE_SESSION_POOLER`) | PostgreSQL, `DB_SCHEMA=public` | BLOCKED: GitHub Secret not available for introspection |
+| Radist collect/map | `DATABASE_URL` | `psycopg`; raw schema `radist_raw`, mapper uses public | BLOCKED: no collector connection active in sampled `pg_stat_activity` |
+| OnlinePBX collect/map | `DATABASE_URL` | PostgreSQL | BLOCKED: no collector connection active in sampled `pg_stat_activity` |
+| Summari collect | `DATABASE_URL` | `psycopg`; public source tables | BLOCKED: no collector connection active in sampled `pg_stat_activity` |
+
+All four collector workflows reference the same GitHub secret key `DATABASE_URL`; this strongly suggests a shared login **if the same repository secret applies at runtime**, but it is not proof of the actual login identity or of separate environment overrides. The amoCRM fallback may have a different role. A read-only probe script `database/scripts/probe_collector_db_role.py` and opt-in `.github/workflows/p0-01-db-role-audit.yml` were added. It reports only PostgreSQL role names, role membership, read-only status and BYPASSRLS bit; it never prints credentials. A maintainer can run it on the branch after reviewing credentials/environment scope.
+
+A read-only `pg_stat_activity` sample showed `authenticator`, `pgbouncer`, `postgres`, and `supabase_admin` platform sessions, but no identifiable active collector session. `current_user` from the Supabase SQL management connection is `postgres` and **does not establish the collector login**.
+
+### Staging availability and test limitations
+
+Supabase `list_branches` returned only the default branch `main`, not a usable separate staging database. Attempting to create an isolated branch returned **cost confirmation required**, so no branch was created and no charge incurred. The current execution environment has no `supabase` CLI, `psql`, Postgres server, or Docker; local full DB migration testing is unavailable. Actual migration and SQL regression remain NOT RUN.
+
+The SQL migration was strengthened to **revoke column-level ACLs**, not only table-level grants. Existing production snapshot reports 1,434 column-level REFERENCES grants per client role across 49 tables; these are not reliably cleared by only a table-level REVOKE. The regression test now checks column-level SELECT/INSERT/UPDATE/REFERENCES as well.
+
+### Live RPC evidence and limitations
+
+Four analytics functions were checked via `has_function_privilege`: `get_sales_dashboard_v1`, `get_sales_deals_v1`, `publish_sales_v1`, and `refresh_sales_daily`. All are SECURITY INVOKER, callable by `service_role` and not by `anon` or `authenticated`. The current `postgres` management session successfully called `get_sales_dashboard_v1` with a read-only date filter; status was `blocked_missing_history`. `get_sales_deals_v1` was also callable, returning zero records for that filter. This confirms callable SQL signatures and current database behaviour, **not post-migration staging behaviour** or an authenticated end-user HTTP path.
+
+### Owner approval gate
+
+No approval for production DDL has been recorded. PR #13 remains a **draft**. Required separate review:
+1. Confirm real collector login with opt-in read-only workflow; verify membership and grants, including `PUBLIC`, without exposing passwords.
+2. Establish staging and obtain any required spend approval first. Apply migration there; run SQL negative test plus end-to-end no-real-customer-data ingestion/RPC tests.
+3. Check exposed schemas and ACL/RPC default privileges in staging.
+4. Obtain explicit owner approval for the precise production migration, rollback/forward-fix, and maintenance window. The instruction to execute diagnostic tasks is **not** interpreted as permission to alter production.
