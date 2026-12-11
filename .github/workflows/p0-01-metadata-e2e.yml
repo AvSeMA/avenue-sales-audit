@@ -1,0 +1,62 @@
+name: P0-01 metadata-shaped collector and RPC compatibility smoke
+
+on:
+  push:
+    branches:
+      - security/p0-01-contain-table-acl
+    paths:
+      - 'database/tests/p0_01_metadata_*'
+      - '.github/workflows/p0-01-metadata-e2e.yml'
+      - 'database/migrations/20261211_p0_01_contain_client_table_access.sql'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: local_fixture_only
+          POSTGRES_DB: p001_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d p001_fixture"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: local_fixture_only
+      PGDATABASE: p001_fixture
+      DATABASE_URL: postgresql://postgres:local_fixture_only@127.0.0.1:5432/p001_fixture
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned collector libraries
+        run: python -m pip install -r amocrm_collector/requirements.txt 'beautifulsoup4>=4.12,<5'
+      - name: Recreate metadata-only 54-table schema
+        run: psql -v ON_ERROR_STOP=1 -f database/tests/p0_01_metadata_schema.sql
+      - name: Recreate representative unique indexes and grants
+        run: psql -v ON_ERROR_STOP=1 -f database/tests/p0_01_metadata_environment.sql
+      - name: Restore four real analytics RPC definitions (SQL source only)
+        run: psql -v ON_ERROR_STOP=1 -f database/tests/p0_01_metadata_analytics_rpc.sql
+      - name: Load metadata-only field mappings (no client values)
+        run: psql -v ON_ERROR_STOP=1 -f database/tests/p0_01_metadata_registry.sql
+      - name: Apply proposed containment migration
+        run: psql -v ON_ERROR_STOP=1 -f database/migrations/20261211_p0_01_contain_client_table_access.sql
+      - name: SQL effective-privilege assertions
+        run: psql -v ON_ERROR_STOP=1 -f database/tests/p0_01_table_access.sql
+      - name: Real Python collectors and RPC smoke with synthetic records
+        run: python database/tests/p0_01_metadata_smoke.py
