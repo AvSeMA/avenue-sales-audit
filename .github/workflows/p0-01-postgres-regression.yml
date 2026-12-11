@@ -1,0 +1,46 @@
+name: P0-01 isolated PostgreSQL 17 ACL regression
+
+on:
+  pull_request:
+    paths:
+      - 'database/migrations/20261211_p0_01_contain_client_table_access.sql'
+      - 'database/tests/**'
+      - '.github/workflows/p0-01-postgres-regression.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acl-regression:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: local_fixture_only
+          POSTGRES_DB: p001_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d p001_fixture"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: local_fixture_only
+      PGDATABASE: p001_fixture
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check client
+        run: psql --version
+      - name: Prepare synthetic 54-table schema
+        run: psql -v ON_ERROR_STOP=1 -f database/tests/p0_01_fixture.sql
+      - name: Apply proposed migration (never production)
+        run: psql -v ON_ERROR_STOP=1 -f database/migrations/20261211_p0_01_contain_client_table_access.sql
+      - name: Assert effective and column privileges
+        run: psql -v ON_ERROR_STOP=1 -f database/tests/p0_01_table_access.sql
