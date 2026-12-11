@@ -168,7 +168,27 @@ async def collect_filtered(
                         if key is not None:
                             seen[key] = row
 
-            await asyncio.gather(*(fetch_batch(batch) for batch in window))
+            batch_results = await asyncio.gather(
+                *(fetch_batch(batch) for batch in window), return_exceptions=True
+            )
+            errors = [result for result in batch_results if isinstance(result, BaseException)]
+            if errors:
+                unavailable_talk_channel = (
+                    name == "talks"
+                    and all(
+                        "amoCRM HTTP 400:" in str(error)
+                        and "Channel must be linked to your client" in str(error)
+                        for error in errors
+                    )
+                )
+                if unavailable_talk_channel:
+                    print(
+                        "ПРЕДУПРЕЖДЕНИЕ: amoCRM /api/v4/talks пропущен: канал не подключён "
+                        "к клиенту; сведения о сообщениях берутся только из других доступных API.",
+                        file=sys.stderr,
+                    )
+                else:
+                    raise errors[0]
             heartbeat = getattr(store, "heartbeat", None)
             if callable(heartbeat):
                 heartbeat()

@@ -1,5 +1,9 @@
 import asyncio
+import io
 import unittest
+from contextlib import redirect_stderr
+
+from amocrm_collector.api import AmoCRMError
 
 from amocrm_collector.app import collect_contact_chats, collect_filtered, collect_physical_leads, collect_resource, related_queries, resources
 
@@ -39,6 +43,16 @@ class FakeStore:
 
     def heartbeat(self):
         self.heartbeats += 1
+
+
+class UnlinkedTalkAPI(FakeAPI):
+    async def pages(self, path, collection, *, page_size, params=None):
+        self.calls.append((path, collection, page_size, dict(params or {})))
+        if path == "api/v4/talks":
+            raise AmoCRMError(
+                'amoCRM HTTP 400: {"detail":"Channel must be linked to your client"}'
+            )
+        yield []
 
 
 class PhysicalPipelineFilterTests(unittest.TestCase):
@@ -111,6 +125,42 @@ class PhysicalPipelineFilterTests(unittest.TestCase):
             [100, 1],
         )
         self.assertTrue(all("filter[entity_id][]" not in call[3] for call in api.calls))
+
+    def test_unlinked_talk_channel_warns_and_allows_collection_to_finish(self):
+        api, store = UnlinkedTalkAPI(), FakeStore()
+        relations = {
+            "leads": {"1"},
+            "contacts": {"7"},
+            "companies": set(),
+            "customers": set(),
+        }
+        warning = io.StringIO()
+
+        with redirect_stderr(warning):
+            count, rows = asyncio.run(collect_filtered(
+                api, store, "talks", related_queries("talks", relations)
+            ))
+
+        self.assertEqual((count, rows), (0, []))
+        self.assertEqual(store.completed, ["talks"])
+        self.assertIn("канал не подключён", warning.getvalue())
+
+    def test_other_talk_http_400_still_fails_the_collection(self):
+        class BadRequestAPI(FakeAPI):
+            async def pages(self, path, collection, *, page_size, params=None):
+                raise AmoCRMError("amoCRM HTTP 400: invalid query")
+                yield []
+
+        relations = {
+            "leads": {"1"},
+            "contacts": set(),
+            "companies": set(),
+            "customers": set(),
+        }
+        with self.assertRaisesRegex(AmoCRMError, "invalid query"):
+            asyncio.run(collect_filtered(
+                BadRequestAPI(), FakeStore(), "talks", related_queries("talks", relations)
+            ))
 
     def test_related_id_batches_are_parallel_but_bounded(self):
         api, store = FakeAPI(max_concurrency=3), FakeStore()
