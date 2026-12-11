@@ -1,0 +1,427 @@
+"""Read amoCRM source tables from Supabase and feed the Sales math layer.
+
+This module is deliberately fail-closed. It never writes to the database and
+will not calculate a dashboard from missing deal keys or an incomplete stage
+history. Keep the Supabase service-role key server-side only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Mapping, Sequence
+
+from .calculations import Period
+from .sales_dashboard import (
+    SALES_COVERAGE_START,
+    SalesDeal,
+    SalesService,
+    SalesStageEvent,
+    SalesDashboardResult,
+    compute_sales_dashboard,
+)
+
+
+PIPELINE_ID = "379278"
+TABLES = {
+    "deals": "src_02_amocrm_2_sdelki",
+    "custom_fields": "src_03_amocrm_3_polzovatelskie_polya_kartochki_sd",
+    "history": "src_04_amocrm_4_istoriya_izmeneniy_sdelok",
+    "stage_dictionary": "src_12_amocrm_12_spravochnik_voronok_i_etapov",
+}
+class SalesDataUnavailable(RuntimeError):
+    """The source snapshot cannot safely support the requested calculation."""
+
+
+@dataclass(frozen=True)
+class SalesSourceSnapshot:
+    deals: tuple[Mapping[str, Any], ...]
+    custom_fields: tuple[Mapping[str, Any], ...]
+    history: tuple[Mapping[str, Any], ...]
+    stage_dictionary: tuple[Mapping[str, Any], ...]
+    source_identities: tuple[Mapping[str, Any], ...]
+    publication_state: Mapping[str, Any]
+
+
+class SupabaseRestReader:
+    """Small read-only PostgREST client; uses only GET requests."""
+
+    def __init__(self, project_url: str, service_role_key: str, *, page_size: int = 1000):
+        if not project_url or not service_role_key:
+            raise ValueError("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required")
+        self.base_url = project_url.rstrip("/")
+        self.key = service_role_key
+        self.page_size = page_size
+
+    def select(
+        self,
+        table: str,
+        *,
+        schema: str = "public",
+        params: Mapping[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", table) or not re.fullmatch(r"[a-z][a-z0-9_]*", schema):
+            raise ValueError("invalid schema or table identifier")
+        all_rows: list[dict[str, Any]] = []
+        offset = 0
+        while True:
+            query = {"select": "*", **(params or {})}
+            url = f"{self.base_url}/rest/v1/{urllib.parse.quote(table)}?{urllib.parse.urlencode(query)}"
+            headers = {
+                "apikey": self.key,
+                "Authorization": f"Bearer {self.key}",
+                "Accept": "application/json",
+                "Accept-Profile": schema,
+                "Range-Unit": "items",
+                "Range": f"{offset}-{offset + self.page_size - 1}",
+            }
+            request = urllib.request.Request(url, headers=headers, method="GET")
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:1200]
+                raise SalesDataUnavailable(f"Supabase GET {schema}.{table} failed ({exc.code}): {detail}") from exc
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+                raise SalesDataUnavailable(f"Supabase GET {schema}.{table} failed: {exc}") from exc
+            if not isinstance(payload, list):
+                raise SalesDataUnavailable(f"Supabase returned a non-list response for {schema}.{table}")
+            all_rows.extend(row for row in payload if isinstance(row, dict))
+            if len(payload) < self.page_size:
+                break
+            offset += len(payload)
+        return all_rows
+
+
+def load_sales_source_snapshot(reader: SupabaseRestReader) -> SalesSourceSnapshot:
+    """Load only the approved amoCRM sources and current publication marker."""
+    deals = reader.select(TABLES["deals"], params={"order": "record_id.asc"})
+    custom_fields = reader.select(TABLES["custom_fields"], params={"order": "record_id.asc"})
+    history = reader.select(TABLES["history"], params={"order": "record_id.asc"})
+    stage_dictionary = reader.select(TABLES["stage_dictionary"], params={"order": "record_id.asc"})
+    source_identities = reader.select(
+        "source_records",
+        params={
+            "select": "record_id,section_id,record_kind,external_record_id,is_deleted",
+            "record_kind": "eq.leads",
+            "section_id": "in.(2,3)",
+            "order": "record_id.asc",
+        },
+    )
+    states = reader.select("sales_publication_state", schema="analytics", params={"state_id": "eq.1"})
+    if not states:
+        raise SalesDataUnavailable("analytics.sales_publication_state has no state_id=1 row")
+    return SalesSourceSnapshot(
+        tuple(deals), tuple(custom_fields), tuple(history), tuple(stage_dictionary),
+        tuple(source_identities), states[0],
+    )
+
+
+def _dt(value: Any, field: str) -> datetime:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    else:
+        raise SalesDataUnavailable(f"required timestamp {field} is absent or invalid")
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise SalesDataUnavailable(f"timestamp {field} has no timezone")
+    return parsed
+
+
+def _coverage_start(value: Any) -> datetime | None:
+    """Parse either a DB date or timestamp as midnight Samara when date-only."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, str) and len(value) == 10:
+        try:
+            year, month, day = (int(part) for part in value.split("-"))
+            return datetime(year, month, day, tzinfo=SALES_COVERAGE_START.tzinfo)
+        except (TypeError, ValueError):
+            return None
+    try:
+        return _dt(value, "history_start")
+    except SalesDataUnavailable:
+        return None
+
+
+def _json_values(value: Any, fallback_id: Any = None) -> list[str]:
+    """Read normalized multi-select values without guessing labels or IDs."""
+    if value in (None, "") and fallback_id in (None, ""):
+        return []
+    candidate = value if value not in (None, "") else fallback_id
+    if isinstance(candidate, list):
+        items = candidate
+    elif isinstance(candidate, str):
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError:
+            return [candidate]
+        items = parsed if isinstance(parsed, list) else [parsed]
+    else:
+        items = [candidate]
+    result: list[str] = []
+    for item in items:
+        if isinstance(item, dict):
+            item = item.get("id", item.get("value"))
+        if item not in (None, ""):
+            result.append(str(item))
+    return result
+
+
+def _identity_maps(rows: Sequence[Mapping[str, Any]]) -> tuple[dict[str, str], dict[str, str]]:
+    internal_to_external: dict[str, str] = {}
+    external_to_internal: dict[str, str] = {}
+    for row in rows:
+        internal = row.get("record_id")
+        external = row.get("external_record_id")
+        if internal is None or external in (None, ""):
+            continue
+        key = str(external)
+        internal_to_external[str(internal)] = key
+        if row.get("section_id") == 2:
+            external_to_internal[key] = str(internal)
+    return internal_to_external, external_to_internal
+
+
+def _values_at(
+    current: Any,
+    current_id: Any,
+    *,
+    deal_history: Sequence[Mapping[str, Any]],
+    field_id: str,
+    at: datetime,
+) -> list[str]:
+    """Reverse later CRM field edits to recover a multi-select at event time."""
+    state = _json_values(current_id if current_id not in (None, "") else current)
+    later_changes = []
+    for row in deal_history:
+        if str(row.get("f_095_id_izmenennogo_polzovatelskogo_pol") or "") != field_id:
+            continue
+        changed_at = row.get("f_085_data_i_vremya_izmeneniya_at")
+        if changed_at and _dt(changed_at, "custom-field change timestamp") > at:
+            later_changes.append(row)
+    for row in sorted(later_changes, key=lambda item: item.get("f_085_data_i_vremya_izmeneniya_at") or "", reverse=True):
+        before_id = row.get("f_096_predydushchee_znachenie_polya_id")
+        before_value = row.get("f_096_predydushchee_znachenie_polya")
+        state = _json_values(before_id if before_id not in (None, "") else before_value)
+    return state
+
+
+def _area_at(
+    current: Any,
+    *,
+    deal_history: Sequence[Mapping[str, Any]],
+    field_id: str,
+    at: datetime,
+) -> Any:
+    """Reverse later area edits to recover the value at the sale event."""
+    value = current
+    later_changes = []
+    for row in deal_history:
+        if str(row.get("f_095_id_izmenennogo_polzovatelskogo_pol") or "") != field_id:
+            continue
+        changed_at = row.get("f_085_data_i_vremya_izmeneniya_at")
+        if changed_at and _dt(changed_at, "area change timestamp") > at:
+            later_changes.append(row)
+    for row in sorted(later_changes, key=lambda item: item.get("f_085_data_i_vremya_izmeneniya_at") or "", reverse=True):
+        value = row.get("f_096_predydushchee_znachenie_polya")
+    return value
+
+
+def _owner_at(deal_row: Mapping[str, Any], deal_history: Sequence[Mapping[str, Any]], at: datetime) -> str | None:
+    """Rewind later owner transfers from the current deal owner to event time."""
+    owner = deal_row.get("f_027_id_otvetstvennogo_menedzhera")
+    owner = str(owner) if owner not in (None, "") else None
+    later_changes = []
+    for row in deal_history:
+        changed_at = row.get("f_085_data_i_vremya_izmeneniya_at")
+        old_owner = row.get("f_089_predydushchiy_otvetstvennyy_id")
+        new_owner = row.get("f_090_novyy_otvetstvennyy_id")
+        if changed_at and old_owner not in (None, "") and new_owner not in (None, "") and _dt(changed_at, "owner change timestamp") > at:
+            later_changes.append((changed_at, str(old_owner), str(new_owner)))
+    for _, old_owner, new_owner in sorted(later_changes, reverse=True):
+        if owner in (None, new_owner):
+            owner = old_owner
+    return owner
+
+
+def normalize_sales_deals(
+    snapshot: SalesSourceSnapshot,
+    *,
+    stage_event_map: Mapping[str, str],
+    history_complete: bool,
+) -> tuple[SalesDeal, ...]:
+    """Map approved physical amoCRM tables to the math-layer input contract.
+
+    Stage IDs must be supplied explicitly from the approved pipeline mapping;
+    this function intentionally does not infer a business stage from a name.
+    """
+    if not stage_event_map:
+        raise SalesDataUnavailable("stage_event_map is empty; map actual stage IDs to event types first")
+    invalid_kinds = set(stage_event_map.values()) - {"booked", "completed", "won", "lost", "cancelled"}
+    if invalid_kinds:
+        raise ValueError(f"unsupported stage event types: {sorted(invalid_kinds)}")
+    if not snapshot.history:
+        raise SalesDataUnavailable("amoCRM deal history table is empty; first stage attainment cannot be proven")
+    state = snapshot.publication_state
+    history_start = _coverage_start(state.get("history_start"))
+    if not history_complete or state.get("status") not in {"ready", "published", "complete"}:
+        raise SalesDataUnavailable(
+            "sales publication is not marked complete; refusing to turn missing history into zero metrics "
+            f"(status={state.get('status')!r})"
+        )
+    if history_start is None or history_start > SALES_COVERAGE_START:
+        raise SalesDataUnavailable("published history does not cover the agreed start 2026-01-01 Europe/Samara")
+
+    stages = {
+        str(row.get("f_232_id_etapa"))
+        for row in snapshot.stage_dictionary
+        if str(row.get("f_230_id_voronki_fiz_otdel") or "") == PIPELINE_ID
+        and row.get("f_232_id_etapa") not in (None, "")
+    }
+    unknown_stages = set(map(str, stage_event_map)) - stages
+    if unknown_stages:
+        raise SalesDataUnavailable(f"stage mapping contains IDs absent from pipeline {PIPELINE_ID}: {sorted(unknown_stages)}")
+
+    internal_to_external, _ = _identity_maps(snapshot.source_identities)
+    custom_by_deal: dict[str, Mapping[str, Any]] = {}
+    for row in snapshot.custom_fields:
+        internal = str(row.get("record_id", ""))
+        external = internal_to_external.get(internal)
+        if external:
+            custom_by_deal[external] = row
+
+    history_by_deal: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for row in snapshot.history:
+        deal_id = row.get("f_084_id_sdelki")
+        if deal_id not in (None, ""):
+            history_by_deal[str(deal_id)].append(row)
+
+    result: list[SalesDeal] = []
+    blockers: list[str] = []
+    candidate_rows = [
+        row for row in snapshot.deals
+        if row.get("f_022_id_sdelki") not in (None, "")
+        and row.get("f_040_priznak_udaleniya_sdelki") is not True
+    ]
+    missing_pipeline = sum(1 for row in candidate_rows if row.get("f_025_id_voronki") in (None, ""))
+    if candidate_rows and missing_pipeline == len(candidate_rows):
+        raise SalesDataUnavailable(
+            f"all {len(candidate_rows)} deal rows have an empty pipeline ID (field f_025); "
+            "the adapter cannot select the approved Physical Department pipeline"
+        )
+    for row in snapshot.deals:
+        if str(row.get("f_025_id_voronki") or "") != PIPELINE_ID or row.get("f_040_priznak_udaleniya_sdelki") is True:
+            continue
+        deal_id = row.get("f_022_id_sdelki")
+        if deal_id in (None, ""):
+            blockers.append("deal id")
+            continue
+        deal_id = str(deal_id)
+        try:
+            created_at = _dt(row.get("f_030_data_i_vremya_sozdaniya_sdelki_at"), "deal.created_at")
+        except SalesDataUnavailable:
+            blockers.append(f"created_at for deal {deal_id}")
+            continue
+
+        events: list[SalesStageEvent] = []
+        raw_events = sorted(
+            history_by_deal.get(deal_id, []),
+            key=lambda item: (item.get("f_085_data_i_vremya_izmeneniya_at") or "", str(item.get("f_083_id_sobytiya_izmeneniya_sdelki") or "")),
+        )
+        for item in raw_events:
+            stage_id = item.get("f_088_novyy_etap_id")
+            kind = stage_event_map.get(str(stage_id))
+            at = item.get("f_085_data_i_vremya_izmeneniya_at")
+            if not kind or not at:
+                continue
+            event_at = _dt(at, "stage event timestamp")
+            owner_id = item.get("f_090_novyy_otvetstvennyy_id")
+            events.append(SalesStageEvent(
+                event_type=kind,
+                at=event_at,
+                responsible_id=(str(owner_id) if owner_id not in (None, "") else _owner_at(row, raw_events, event_at)),
+                source_event_id=(str(item["f_083_id_sobytiya_izmeneniya_sdelki"])
+                                 if item.get("f_083_id_sobytiya_izmeneniya_sdelki") not in (None, "") else None),
+            ))
+
+        field_row = custom_by_deal.get(deal_id)
+        won_event = next((event for event in events if event.event_type == "won"), None)
+        service_snapshot = None
+        area_snapshot = None
+        if field_row is not None and won_event is not None and history_complete:
+            history_for_deal = history_by_deal.get(deal_id, [])
+            primary_ids = _values_at(
+                field_row.get("f_044_osnovnaya_usluga"), field_row.get("f_044_osnovnaya_usluga_id"),
+                deal_history=history_for_deal, field_id="2302383", at=won_event.at,
+            )
+            additional_ids = _values_at(
+                field_row.get("f_045_dopolnitelnye_uslugi"), field_row.get("f_045_dopolnitelnye_uslugi_id"),
+                deal_history=history_for_deal, field_id="2302385", at=won_event.at,
+            )
+            service_snapshot = tuple(
+                [SalesService(service_id=value, role="primary") for value in primary_ids]
+                + [SalesService(service_id=value, role="additional") for value in additional_ids]
+            )
+            area_snapshot = _area_at(
+                field_row.get("f_047_ploshchad_pomeshcheniya"),
+                deal_history=history_for_deal, field_id="1596476", at=won_event.at,
+            )
+
+        # Current src_03 values are used only after reversing all subsequent
+        # edits against complete amoCRM event history.
+        result.append(SalesDeal(
+            deal_id=deal_id,
+            pipeline_id=PIPELINE_ID,
+            created_at=created_at,
+            created_responsible_id=None,
+            current_budget=row.get("f_024_byudzhet_sdelki"),
+            events=tuple(events),
+            history_complete=history_complete,
+            is_deleted=row.get("f_040_priznak_udaleniya_sdelki"),
+            services_at_first_won=service_snapshot,
+            service_snapshot_complete=service_snapshot is not None,
+            area_m2_at_first_won=area_snapshot,
+        ))
+    if blockers:
+        preview = ", ".join(blockers[:8])
+        suffix = " …" if len(blockers) > 8 else ""
+        raise SalesDataUnavailable(f"cannot build deal inputs: missing required source values: {preview}{suffix}")
+    if not result:
+        raise SalesDataUnavailable(f"no non-deleted deal rows found for pipeline {PIPELINE_ID}")
+    if not any(deal.events for deal in result):
+        raise SalesDataUnavailable("no mapped stage events were found for the selected pipeline")
+    return tuple(result)
+
+
+def compute_sales_dashboard_from_supabase(
+    period: Period,
+    *,
+    stage_event_map: Mapping[str, str],
+    history_complete: bool,
+    reader: SupabaseRestReader | None = None,
+    cancelled_mapping_confirmed: bool = False,
+) -> SalesDashboardResult:
+    """Load the current source snapshot and invoke the existing math layer."""
+    db = reader or SupabaseRestReader(
+        os.environ.get("SUPABASE_URL", ""),
+        os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""),
+    )
+    snapshot = load_sales_source_snapshot(db)
+    normalized = normalize_sales_deals(
+        snapshot, stage_event_map=stage_event_map, history_complete=history_complete,
+    )
+    return compute_sales_dashboard(
+        normalized,
+        period,
+        pipeline_id=PIPELINE_ID,
+        cancelled_mapping_confirmed=cancelled_mapping_confirmed,
+    )
