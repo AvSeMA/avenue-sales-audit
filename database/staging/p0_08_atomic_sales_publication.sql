@@ -147,20 +147,42 @@ begin
     (x->>'event_date')::date not between p_history_start and p_history_end) then
    raise exception 'invalid_candidate_events';
  end if;
- insert into analytics.fact_sales_events
- select (jsonb_populate_record(null::analytics.fact_sales_events,x || jsonb_build_object('updated_at',clock_timestamp()))).*
- from jsonb_array_elements(p_events) x;
+ -- Incoming sales_event_id is a candidate-local positive key, never a database ID.
+ if exists(select 1 from jsonb_array_elements(p_events) x
+           where (x->>'sales_event_id')::bigint is null or (x->>'sales_event_id')::bigint<=0)
+    or exists(select 1 from jsonb_array_elements(p_events) x
+              group by (x->>'sales_event_id')::bigint having count(*)>1) then
+   raise exception 'invalid_candidate_event_key';
+ end if;
+ if exists(select 1 from jsonb_array_elements(p_services) s
+   where not exists(select 1 from jsonb_array_elements(p_events) e
+     where (e->>'sales_event_id')::bigint=(s->>'sales_event_id')::bigint
+       and e->>'deal_id'=s->>'deal_id')) then
+   raise exception 'candidate_orphan_service';
+ end if;
+ -- Omit the GENERATED ALWAYS identity column; PostgreSQL allocates a fresh ID.
+ insert into analytics.fact_sales_events (deal_id,client_id,event_type,event_at,event_date,manager_id,manager_name,current_budget,primary_service_id,primary_service_name,service_direction_id,service_direction_name,premises_type_id,premises_type_name,area_m2,source_id,source_name,sales_direction,has_additional_services,additional_services_count,additional_services_amount,is_inferred_event,source_event_id,deal_name,current_stage_id,current_stage_name,deal_url,data_quality_status,data_version,updated_at)
+ select e.deal_id,e.client_id,e.event_type,e.event_at,e.event_date,e.manager_id,e.manager_name,e.current_budget,e.primary_service_id,e.primary_service_name,e.service_direction_id,e.service_direction_name,e.premises_type_id,e.premises_type_name,e.area_m2,e.source_id,e.source_name,e.sales_direction,e.has_additional_services,e.additional_services_count,e.additional_services_amount,e.is_inferred_event,e.source_event_id,e.deal_name,e.current_stage_id,e.current_stage_name,e.deal_url,e.data_quality_status,e.data_version,clock_timestamp()
+ from jsonb_array_elements(p_events) x
+ cross join lateral jsonb_populate_record(null::analytics.fact_sales_events,x) e;
  get diagnostics ec=row_count;
+ -- Resolve candidate key -> natural event key -> persisted ID in version n only.
  insert into analytics.fact_sale_services
- select (jsonb_populate_record(null::analytics.fact_sale_services,x)).* from jsonb_array_elements(p_services) x;
+   (sales_event_id,deal_id,service_id,service_name,service_role,quantity,service_amount,amount_is_known)
+ select persisted.sales_event_id,svc.deal_id,svc.service_id,svc.service_name,
+        svc.service_role,svc.quantity,svc.service_amount,svc.amount_is_known
+ from jsonb_array_elements(p_services) x
+ cross join lateral jsonb_populate_record(null::analytics.fact_sale_services,x) svc
+ join jsonb_array_elements(p_events) local_event
+   on (local_event->>'sales_event_id')::bigint=svc.sales_event_id
+   and local_event->>'deal_id'=svc.deal_id
+ join analytics.fact_sales_events persisted
+   on persisted.data_version=n
+   and persisted.deal_id=svc.deal_id
+   and persisted.event_type=local_event->>'event_type';
  get diagnostics sc=row_count;
  if ec is distinct from p_expected_event_count or sc is distinct from p_expected_service_count then
    raise exception 'candidate_count_mismatch';
- end if;
- if exists(select 1 from jsonb_array_elements(p_services) x
-   where not exists(select 1 from analytics.fact_sales_events e where e.data_version=n
-     and e.sales_event_id=(x->>'sales_event_id')::bigint and e.deal_id=x->>'deal_id')) then
-   raise exception 'candidate_orphan_service';
  end if;
  mc:=analytics.build_sales_daily_candidate(p_history_start,p_history_end,n);
  if (select coalesce(sum(deals_count),0) from analytics.mart_sales_daily where data_version=n)
