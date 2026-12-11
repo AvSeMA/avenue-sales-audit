@@ -1,0 +1,10 @@
+GRANT USAGE ON SCHEMA public, analytics TO avenue_math_reader;
+GRANT SELECT ON public.src_02_amocrm_2_sdelki, public.src_03_amocrm_3_polzovatelskie_polya_kartochki_sd, public.src_04_amocrm_4_istoriya_izmeneniy_sdelok, public.src_12_amocrm_12_spravochnik_voronki_i_etapov TO avenue_math_reader;
+CREATE POLICY math_read ON public.src_02_amocrm_2_sdelki FOR SELECT TO avenue_math_reader USING (true);
+CREATE POLICY math_read ON public.src_03_amocrm_3_polzovatelskie_polya_kartochki_sd FOR SELECT TO avenue_math_reader USING (true);
+CREATE POLICY math_read ON public.src_04_amocrm_4_istoriya_izmeneniy_sdelok FOR SELECT TO avenue_math_reader USING (true);
+CREATE POLICY math_read ON public.src_12_amocrm_12_spravochnik_voronki_i_etapov FOR SELECT TO avenue_math_reader USING (true);
+GRANT SELECT (record_id,section_id,record_kind,external_record_id,is_deleted) ON public.source_records TO avenue_math_reader;
+CREATE POLICY math_read ON public.source_records FOR SELECT TO avenue_math_reader USING (section_id IN (2,3) AND record_kind='leads');
+GRANT SELECT ON analytics.sales_publication_state TO avenue_math_reader;
+CREATE POLICY math_read ON analytics.sales_publication_state FOR SELECT TO avenue_math_reader USING (state_id=1);
