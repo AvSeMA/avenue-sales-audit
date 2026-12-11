@@ -124,3 +124,32 @@ The repository workflows for full/backfill/resume amoCRM and P0-01 role audit no
 - Three amoCRM workflows and the Radist, OnlinePBX and Summari collection workflows consume the same repository secret name `DATABASE_URL`; therefore under their checked-in current configuration they all target this role. This does **not** prove that no alternate runtime overrides exist or that the collectors work after the migration.
 - First successful identity probe [run 48793095536](https://github.com/AvSeMA/avenue-sales-audit/actions/runs/48793095536) returned `transaction_read_only=off`. The probe was hardened to explicitly set transaction read-only and rerun successfully as above. Treat only the hardened run as the read-only verification.
 - No credentials were printed, no data tables were queried, and no production DDL was executed.
+
+### Production-metadata-shaped compatibility test: actual result
+
+GitHub Actions [run 48794132533](https://github.com/AvSeMA/avenue-sales-audit/actions/runs/48794132533): **SUCCESS** (2026-12-11 UTC), isolated PostgreSQL 17 service container; no production DB connection, no real customer data, no billable Supabase staging branch.
+
+Artifacts:
+- `database/tests/p0_01_metadata_schema.sql`: read-only catalog-derived definitions of 54 tables and all 1,547 columns (types, defaults, nullability, identity), **not** a complete pg_dump.
+- `database/tests/p0_01_metadata_registry.sql`: 295 schema/field mapping entries for amoCRM, Summari, and OnlinePBX; no customer values.
+- `database/tests/p0_01_metadata_analytics_rpc.sql`: actual definitions of all four analytics functions.
+- `database/tests/p0_01_metadata_environment.sql`: generated synthetic roles, representative unique indexes, minimal ACL state, and `sales_publication_state` marked `blocked_missing_history`.
+- `database/tests/p0_01_metadata_smoke.py`: actual Python writer/mapper codepaths with manufactured rows only, localhost DB guard.
+- `.github/workflows/p0-01-metadata-e2e.yml`: repeatable test applying the proposed RLS/ACL migration before collector and RPC smoke checks.
+
+Checked-in CI log records:
+- PASS amoCRM registry + source/typed upsert.
+- PASS Radist raw writer + checkpoint.
+- PASS Summari source + typed call upsert/idempotency.
+- PASS OnlinePBX actual typed mapper.
+- PASS real analytics dashboard/deals RPC under service_role.
+- PASS denied RPC execution for anon/authenticated.
+- PostgreSQL SQL permission test and migration both completed successfully.
+
+**Scope warning:** This test is *metadata-shaped integration smoke*, not a full production-compatible staging clone: constraint set, snapshot triggers, all indexes, extensions, Data API, external source APIs, full historical refresh and deployed Next.js end-to-end sessions have not been restored/verified. CI runs under synthetic local postgres and a locally created service_role. Do not claim all deployment consumers are validated. Production remains unchanged.
+
+Initial attempts exposed only fixture gaps: empty-table `setval(0)` in amoCRM and absent field 5 in a stub registry; both fixed in test data by adding a synthetic existing parent and importing only registry **metadata**. The production collector code was not modified.
+
+### Residual blocker / next action
+
+BLOCKED for strict "full production parity" and production rollout: restore missing constraints/triggers/indexes and Supabase-managed API context to a disposable environment without customer rows; test source import and complete flows with mocked external services and authenticated dashboard HTTP routes. Approve rollout separately after that evidence. No external paid calls or production migration have been run.
