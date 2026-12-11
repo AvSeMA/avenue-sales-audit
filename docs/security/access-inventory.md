@@ -366,3 +366,7 @@ Live SQL confirms current/session user postgres, not superuser, not a member of 
 | P0-01/3.8 | Implement automatic collector scheduling | OPEN | Separate issue #15 and reviewed PR; safe incremental checkpoints, concurrency protection, approved cadence and resource limits; successful scheduled smoke. |
 
 Tracking: https://github.com/AvSeMA/avenue-sales-audit/issues/15. IDs above are local register references, not new roadmap priorities. Production dispatch remains unavailable through the connected GitHub interface; schedule not approved or enabled. No production changes.
+
+
+### Owner acceptance — P0-01 follow-up item 4 (2026-12-11)
+The project owner explicitly approved replacing the literal modification of platform-managed supabase_admin default privileges with the verified supported compensating controls described above. Item 4 acceptance status: DONE (approved alternative / residual risk accepted); literal ALTER DEFAULT PRIVILEGES for supabase_admin remains BLOCKED by platform and was not performed. Keep future extensions outside public and repeat owner/default ACL checks after schema changes. This acceptance does not close other P0-01 follow-up items or authorize production changes or PR merge.
