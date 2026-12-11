@@ -265,3 +265,120 @@ Two Supabase-managed roles, `supabase_read_only_user` and `supabase_etl_admin`, 
 4. Keep `supabase_admin` platform defaults and the managed ETL/read-only roles under separate review; do not grant them to client applications.
 
 **Final P0-01 status:** APPLIED and POST-VERIFIED for the 54 application tables, public sequences, analytics service-role grants and postgres-owned future defaults. Remaining follow-ups are explicitly scoped above; no claim is made that every Supabase platform setting or deployed HTTP session has been independently tested.
+
+
+---
+
+## Strict P0-01 acceptance follow-up (2026-12-11)
+
+**Overall Definition of Done: PARTIAL / BLOCKED.** The applied production migration remains verified. This section supersedes any wording suggesting complete task acceptance. No new production DDL, credential changes, paid resources, or external collector calls were performed in this follow-up.
+
+| Item | Status | Evidence / next action |
+|---|---|---|
+| 1. Data API exposed schemas | BLOCKED | Read-only catalog query against pg_db_role_setting, filtering pgrst.db_schemas, returned zero rows. The management session setting was previously unset. Neither establishes the actual exposed schema list. Confirm in Supabase Dashboard > Integrations > Data API > Settings, or via authorized Management API. Direct HTTP from this execution environment failed DNS resolution (curl exit 6). |
+| 2. Authenticated deployed HTTP smoke | BLOCKED | No connected Vercel integration or authorized test session available. Existing direct SQL RPC smoke and source inspection are not equivalent to deployed HTTP. Verify unauthenticated rejection and authenticated dashboard/deals responses with an authorized account and a future-only filter, without logging cookies, tokens or customer rows. |
+| 3. Four production collectors after migration | BLOCKED | SELECT grouped by source_name/status from public.ingestion_runs with started_at >= 2026-12-11 16:32:43 UTC returned zero rows. Last recorded starts: amoCRM Dec 10 12:33 UTC; Radist Dec 10 13:35 UTC; onlinepbx Dec 11 07:52 UTC; Summari Dec 11 08:21 UTC. Wait for normal runs or obtain approval for bounded external calls, then verify run status and aggregate saved counts. Prior isolated CI and DATABASE_URL role probe remain PASS. |
+| 4. supabase_admin defaults | BLOCKED (platform boundary) | Live pg_roles confirms supabase_admin is superuser and postgres is not a member; postgres is not superuser. Do not attempt escalation. All existing application objects are postgres-owned. Request platform-supported remediation or documented exception from owner. |
+| 5. Managed ETL/read-only roles | BLOCKED for necessity determination | Live effective privilege query: each role can SELECT 54/54 tables; neither has INSERT/UPDATE/DELETE/TRUNCATE on these tables; both have BYPASSRLS and LOGIN. pg_stat_activity returned zero current connections for either role, which is not evidence of historical non-use. Confirm configured ETL/replication/read-only integrations and platform requirements before changing anything. |
+| 6. P0-04 and P0-11 prerequisites | BLOCKED | GitHub PR search P0-04 returned zero matches; P0-11 returned PR #13 only, not independent completion evidence. Exact task documents and pre-rollout acceptance evidence not available in this follow-up. Obtain both original task specs and verify their acceptance separately. Do not retrospectively claim prerequisites were met. |
+| 7. CLI/staging deviation | DOCUMENTED | No Supabase CLI or Docker executable in current execution environment. Original migration was versioned and applied via Supabase connector, not generated through CLI. Free PostgreSQL 17 synthetic fixture and rollback-only live catalog test passed, but not a full Supabase staging clone. No paid branch authorized. Owner must explicitly accept alternative or provide a zero-cost full-parity environment; documentation alone does not satisfy strict staging requirement. |
+
+### Reproducible read-only checks
+
+```sql
+SELECT coalesce(r.rolname,'ALL') AS role, coalesce(d.datname,'ALL') AS db, s AS setting
+FROM pg_db_role_setting x LEFT JOIN pg_roles r ON r.oid=x.setrole
+LEFT JOIN pg_database d ON d.oid=x.setdatabase
+CROSS JOIN LATERAL unnest(x.setconfig) s WHERE s LIKE 'pgrst.db_schemas=%';
+
+SELECT source_name,status,count(*) AS runs,min(started_at),max(finished_at),sum(records_saved)
+FROM public.ingestion_runs WHERE started_at >= timestamptz '2026-12-11 16:32:43+00'
+GROUP BY source_name,status;
+
+SELECT rolname,rolsuper,rolbypassrls,rolcanlogin,pg_has_role(current_user,oid,'MEMBER') AS member
+FROM pg_roles WHERE rolname IN ('postgres','supabase_admin','supabase_read_only_user','supabase_etl_admin','authenticator');
+
+SELECT r.rolname,
+ count(*) FILTER (WHERE has_table_privilege(r.oid,c.oid,'SELECT')) AS readable,
+ count(*) FILTER (WHERE has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')) AS writable
+FROM pg_roles r CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE r.rolname IN ('supabase_read_only_user','supabase_etl_admin','anon','authenticated')
+AND n.nspname IN ('public','analytics') AND c.relkind IN ('r','p')
+GROUP BY r.rolname ORDER BY r.rolname;
+
+SELECT usename,count(*) AS connections FROM pg_stat_activity
+WHERE usename IN ('supabase_read_only_user','supabase_etl_admin') GROUP BY usename;
+```
+
+All five SQL checks returned successfully. The client roles each had zero readable and writable tables in the effective privilege check. Existing regression evidence remains in the previous sections. No new production changes were made. Full task acceptance remains blocked until the above checks are resolved or the owner explicitly accepts documented deviations.
+
+
+### Vercel connector follow-up (2026-12-11 17:13 UTC)
+
+The Vercel account connection became available after the preceding assessment. Actual project **avenue-sales-dashboard** (id prj_YiBfyXMCSF5v8Ytz3cJte3uvKkcY), team Hobby, Git-linked to AvSeMA/avenue-sales-audit, was discovered. The last production deployment built from main commit f677415ea808062a017a390def3da21a308e92a6 was READY. Project production domain: https://avenue-sales-dashboard.vercel.app. Environment variable *names* SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY are present for production and preview (encrypted/sensitive; values not read or modified). Presence alone does not establish that the values are nonempty or valid.
+
+Production HTTP requests via the connected Vercel fetch action (no user session, future-only filters):
+- GET / => HTTP 200, Supabase Auth login form rendered.
+- GET /api/dashboard?date_from=2099-01-01&date_to=2099-01-02 => **HTTP 401**, JSON `{"error":"unauthorized"}`, so unauthenticated route rejection **PASS**.
+- GET /api/deals?date_from=2099-01-01&date_to=2099-01-02 => HTTP 404. This URL is not the confirmed deals route: source file at sales-dashboard/app/api/deals/route.ts does not exist on main; do not treat this as proof of a defect in the actual deals endpoint.
+
+Vercel runtime error clusters for the last 24h exposed an **earlier** issue: 11 `Missing server-side Supabase service key` errors on /api/dashboard, first 2026-12-10 12:47:31Z, last 2026-12-11 11:00:55Z (before the P0-01 migration), 6 users; these do not prove a current failure. The last-hour error query returned no runtime errors; the last-20-minute filtered log query returned no matching logs. The latter is not evidence that an authorized post-migration dashboard request succeeded.
+
+**Item #2 updated: unauthenticated HTTP negative smoke PASS; authorized HTTP positive smoke still BLOCKED** pending a permitted Supabase Auth test account/session, which must not be logged or included in this report. Vercel project/deployment discovery and metadata review are now done. No configuration or deployment change occurred.
+
+### Data API schema inventory follow-up (2026-12-11)
+
+Official Management API endpoint: GET /v1/projects/{ref}/postgrest. Connected Supabase tools do not expose this endpoint. PostgREST logs contained no matching PGRST106/schema-list message in the queried window. Direct HTTPS from the execution container failed DNS resolution. GitHub Actions read-only probe [run 48834302500](https://github.com/AvSeMA/avenue-sales-audit/actions/runs/48834302500) completed with failure: no usable existing Management or publishable/anon key; no config established. No credential values were printed. Fresh SQL check confirms public 50/50 and analytics 4/4 RLS-enabled, zero client-accessible tables for SELECT/INSERT/UPDATE/DELETE/TRUNCATE. This is not a substitute for exposed schema configuration. Item 1 remains BLOCKED until owner supplies the Data API settings screen or runs the authorized Management API read. No production configuration changes.
+
+
+### Authenticated production smoke failure (2026-12-11 17:18 UTC)
+Owner reported browser failure during the future-period dashboard smoke. Vercel production logs confirm five GET /api/dashboard exceptions between 17:17:20 and 17:17:44 UTC on deployment dpl_GUyc87XXvhXoS8BAdz6bWgn3vPXK: `Missing server-side Supabase service key`. Source checks show this exception is thrown only after getAuthenticatedUser succeeds, when SUPABASE_SERVICE_ROLE_KEY is falsy. Positive smoke therefore FAIL, not merely untested. Project metadata lists the sensitive variable for production and preview, created 2026-12-10 12:32 UTC; failing deployment created 2026-12-11 16:34 UTC. Metadata does not establish a nonempty runtime value; simple deployment predating variable creation is ruled out. No secret values requested or read. Owner must verify/re-enter the existing correct server-only key in Vercel, authorize redeployment, then repeat authenticated future-period HTTP smoke and verify 200/private no-store plus expected publication state. No changes to production configuration or credentials made.
+
+### Deferred work register — P0-01 / item 1 (2026-12-11 17:26 UTC)
+
+| Field | Value |
+| --- | --- |
+| Work item | P0-01 / 1 — verify Supabase Data API Exposed schemas |
+| Status | BLOCKED — awaiting owner evidence |
+| Next action | Owner opens [Data API settings](https://supabase.com/dashboard/project/yhiigmcaejbkeqprzyvi/integrations/data_api/settings) and supplies a screenshot of Exposed schemas only (no keys or credentials). Auditor records the exact list, checks it against server-only architecture, and identifies any necessary changes without applying them automatically. |
+| Acceptance | Exact exposed schema list recorded and reviewed; any discrepancy resolved or explicitly accepted; item 1 status updated with evidence. |
+| Connectivity | At 2026-12-11 17:26:38 UTC, project ACTIVE_HEALTHY and read-only SELECT returned connectivity_ok=1. GitHub probe failure is specific to missing usable API credentials in that workflow, not a database outage. |
+
+No production changes. This work item is deferred, not completed.
+
+### Collector production follow-up — P0-01 item 3 (2026-12-11)
+
+Read-only ingestion_runs query after migration cutoff 2026-12-11 16:32:43 UTC returned zero rows. Latest per case-insensitive source: amoCRM 2026-12-10 12:33 UTC failed/cancelled, 0 saved; Radist 2026-12-10 13:35 UTC failed/cancelled, 0 saved; OnlinePBX 2026-12-11 07:52 UTC succeeded, 12 saved; Summari 2026-12-11 08:21 UTC succeeded, 5792 saved. All precede migration. Current main collect-amocrm.yml, collect-radist.yml, collect-onlinepbx.yml and collect-summari.yml use workflow_dispatch only, not cron. amoCRM full from selected date, Radist initial from 2026-11-01 (map_only skips API), OnlinePBX initial or explicit resume point, Summari incremental/full. No workflow dispatch action is available in the GitHub connector. Do not rerun historical full jobs automatically; owner must authorize actual external collection and select bounded inputs, or launch via Actions UI. Verify successful new ingestion_runs entries and workflow logs for all four. Item 3 remains PARTIAL/BLOCKED; synthetic tests do not establish production collector success. No production writes or external collector calls initiated.
+
+Owner agreed to proceed with controlled collector verification and a separate scheduling task. Tracked in [issue #15](https://github.com/AvSeMA/avenue-sales-audit/issues/15). Source review: amoCRM auto can fall back to full and install_schema is called; Radist incremental requires completed initial checkpoints; OnlinePBX accepts explicit UTC resume point; Summari supports incremental. No production dispatch performed; connector lacks dispatch. Schedule frequency and timezone require owner agreement; no cron enabled. Item 3 remains open.
+
+
+### Managed supabase_admin defaults: platform limitation verified (2026-12-11)
+Live SQL confirms current/session user postgres, not superuser, not a member of supabase_admin; supabase_admin is superuser. Its public default ACL grants anon/authenticated/service_role table privileges (8 each), sequence privileges (3 each), function EXECUTE; implicit global PUBLIC function EXECUTE also remains. Supabase explicitly documents that customers cannot change these defaults or assume this reserved role: https://supabase.com/kb/troubleshooting/cant-change-the-default-privileges-of-supabase_admin-in-the-public-schema-448af9 (updated 2026-11-04). Supported mitigation: harden postgres defaults and keep extensions out of public. Live verification: all 54 tables, 9 sequences and 29 functions in public/analytics owned by postgres; no extensions in public or analytics (pg_stat_statements, pgcrypto, uuid-ossp in extensions; plpgsql in pg_catalog; supabase_vault in vault). postgres default ACL contains no anon/authenticated/PUBLIC grants in global/public/analytics; global function EXECUTE restricted to postgres; analytics service_role table CRUD and sequence SELECT/USAGE preserved. No DDL necessary. Status: supported mitigation PASS; literal modification of managed defaults BLOCKED by platform, residual risk if future extensions are installed in public. Require future extensions outside public and repeat owner/default ACL checks after schema changes; owner acceptance required for closing literal criterion as not applicable. No production changes.
+
+### Deferred work register — collector acceptance and scheduling (owner request)
+
+| ID | Deferred work | Status | Acceptance evidence |
+| --- | --- | --- | --- |
+| P0-01/3.5 | Controlled production runs of all four collectors | OPEN / BLOCKED | Four new successful workflow runs and corresponding ingestion_runs after migration; bounded inputs agreed. |
+| P0-01/3.6 | Verify Supabase access during actual collection | OPEN | No database ACL, RLS or permission errors in the four real runs. |
+| P0-01/3.7 | Confirm data persistence | OPEN | Reconcile records_seen, records_saved and persisted source rows for each run; explain any zero result. |
+| P0-01/3.8 | Implement automatic collector scheduling | OPEN | Separate issue #15 and reviewed PR; safe incremental checkpoints, concurrency protection, approved cadence and resource limits; successful scheduled smoke. |
+
+Tracking: https://github.com/AvSeMA/avenue-sales-audit/issues/15. IDs above are local register references, not new roadmap priorities. Production dispatch remains unavailable through the connected GitHub interface; schedule not approved or enabled. No production changes.
+
+
+### Owner acceptance — P0-01 follow-up item 4 (2026-12-11)
+The project owner explicitly approved replacing the literal modification of platform-managed supabase_admin default privileges with the verified supported compensating controls described above. Item 4 acceptance status: DONE (approved alternative / residual risk accepted); literal ALTER DEFAULT PRIVILEGES for supabase_admin remains BLOCKED by platform and was not performed. Keep future extensions outside public and repeat owner/default ACL checks after schema changes. This acceptance does not close other P0-01 follow-up items or authorize production changes or PR merge.
+
+
+### Follow-up item 5: ETL and read-only role necessity review (2026-12-11)
+Live metadata audit: both roles LOGIN/BYPASSRLS, inherit pg_read_all_data and pg_monitor, ETL additionally REPLICATION and supabase_privileged_role. Each has effective SELECT on all 50 public and 4 analytics tables; no INSERT/UPDATE/DELETE/TRUNCATE/REFERENCES/TRIGGER/MAINTAIN; EXECUTE on 25/29 application functions, none SECURITY DEFINER. No anon/authenticated/service_role membership in either role or pg_read_all_data. No active sessions for either, no replication slots, only empty supabase_realtime publication. pg_stat_statements reset 2026-12-10 00:12:50 UTC: ETL zero tracked calls; read-only 9 statements/100 calls, heuristic classification 59 catalog/monitoring, 40 session/transaction, 1 unclassified, no application table name matches. Statistics are bounded and cannot prove non-use. No raw SQL text or customer data exported. Supabase documents ETL role as platform replication role with read-all and BYPASSRLS: https://supabase.com/docs/guides/database/postgres/roles. postgres has ADMIN OPTION on pg_read_all_data and pg_monitor, but no membership in the two platform roles; actual ability to revoke platform-managed membership not tested. Prior collector role probe and dashboard code review establish no direct application dependency. Recommendation: preserve platform roles pending provider confirmation of supported restriction, do not revoke inherited memberships or disable login blindly. Read-only has observed activity; ETL has no observed active replication. Residual risk: both can read all application tables bypassing RLS; function execution may have effects beyond direct table ACL. Review completed, disposition requires owner acceptance or provider-supported restriction and compatibility testing. No production changes.
+
+
+### Owner acceptance — P0-01 follow-up item 5 (2026-12-11)
+The project owner explicitly approved retaining supabase_etl_admin and supabase_read_only_user with their existing platform privileges and accepted the documented residual risk (read-all access and BYPASSRLS). Item 5 status: DONE (necessity review and approved disposition, not privilege reduction). Do not use these roles for application integrations, disclose their credentials, or enable external ETL without separate approval. Review role activity and replication slots periodically and after integration changes; seek provider confirmation before modifying managed privileges. Limited statistics cannot establish absence of all dependencies. No production changes, no PR merge authorized by this acceptance. Other P0-01 items remain open.
+
+
+### Follow-up item 6 — dependency recheck (2026-12-11)
+P0-01 source requires P0-04 and P0-11 preparation before production migrations; P0-01 was applied earlier, so chronological compliance cannot be restored retroactively. P0-04 now has draft PR #17 (p0-04-access-diagnostics), identity diagnostic 48845438908 PASS, P0-01 ACL and math tests PASS at 92c0d965a37f13dde55d0218c7bf00a0644620dc, isolated P0-04 run 48852055072 FAIL at schema/grants load (incorrect src_12 table name); SQL role and Python steps skipped. Corrected both references to src_12_amocrm_12_spravochnik_voronki_i_etapov in P0-04 draft commit d31cb731106f6d7591e6a837b2c077c7d2f907c0; new run 48859006815 queued at check. P0-04 remains partial; full baseline and compatibility tests required. P0-11 exact specification and evidence not available in accessible project/library files or identified PRs. Do not invent criteria. Item 6 remains BLOCKED pending P0-04/P0-11 acceptance and explicit disposition of rollout sequence deviation. No production changes or merges.
