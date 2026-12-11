@@ -22,7 +22,7 @@ jobs:
     env:
       ONLINEPBX_DOMAIN: ${{ secrets.ONLINEPBX_DOMAIN }}
       ONLINEPBX_API_KEY: ${{ secrets.ONLINEPBX_KEY }}
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      DATABASE_URL: ${{ secrets.ONLINEPBX_DATABASE_URL }}
       ONLINEPBX_START_DATE: '2026-11-01'
       ONLINEPBX_RESUME_FROM_UTC: ${{ inputs.resume_from_utc }}
       ONLINEPBX_EXCLUDED_GATEWAYS: '78462192121,79699992750,73412278095'
@@ -48,6 +48,8 @@ jobs:
               raise SystemExit('The exact three approved gateway exclusions must be configured.')
           print('Required configuration is present; secret contents are not printed.')
           PY
+      - name: Verify restricted database identity
+        run: python scripts/verify_collector_role.py avenue_onlinepbx
       - name: Collect calls from cutoff or resume point
         run: |
           if [ -n "$ONLINEPBX_RESUME_FROM_UTC" ]; then
