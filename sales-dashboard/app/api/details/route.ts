@@ -1,13 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAnalyticsClient, getAuthenticatedUser } from "@/lib/supabase-server";
+import { getAuthenticatedAnalyticsClient } from "@/lib/supabase-server";
 
-import { salesScope } from "@/lib/sales-access.mjs";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
-  const user = await getAuthenticatedUser();
-  if (!user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const supabase = await getAuthenticatedAnalyticsClient();
+  if (!supabase) return NextResponse.json({ error: "unauthorized" }, { status: 401, headers: { "Cache-Control": "private, no-store" } });
   const params = request.nextUrl.searchParams;
   const allowed = new Set(["date_from", "date_to", "event_type", "manager_id", "primary_service_id", "additional_service_id", "service_direction_id", "premises_type_id", "source_id", "sales_direction", "limit", "offset"]);
   for (const [key, value] of params) {
@@ -30,16 +29,16 @@ export async function GET(request: NextRequest) {
   }
   const rawLimit = Number(params.get("limit") || 50);
   const rawOffset = Number(params.get("offset") || 0);
-  const scope = salesScope(user, filters.manager_id);
-  if (!scope) return NextResponse.json({ error: "forbidden" }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
-  if (scope.managerId) filters.manager_id = scope.managerId;
   if (!Number.isSafeInteger(rawLimit) || rawLimit < 1 || rawLimit > 100 || !Number.isSafeInteger(rawOffset) || rawOffset < 0 || rawOffset > 2147483647) return NextResponse.json({ error: "invalid pagination" }, { status: 400 });
-  const supabase = getAnalyticsClient();
-  const { data, error } = await supabase.rpc("get_sales_deals_v1", {
+  const { data, error } = await supabase.rpc("get_sales_deals_scoped_v1", {
     p_filters: filters,
     p_limit: Number.isInteger(rawLimit) ? Math.min(100, Math.max(1, rawLimit)) : 50,
     p_offset: Number.isInteger(rawOffset) ? Math.max(0, rawOffset) : 0,
   });
-  if (error) return NextResponse.json({ error: "Не удалось получить сделки" }, { status: 503, headers: { "Cache-Control": "private, no-store" } });
-  return NextResponse.json({ rows: data || [], total_count: data?.[0]?.total_count || 0 }, { headers: { "Cache-Control": "private, no-store" } });
+  if (error) {
+    const status = error.code === "42501" ? 403 : ["22023", "22007", "22008"].includes(error.code) ? 400 : 503;
+    return NextResponse.json({ error: status === 403 ? "forbidden" : status === 400 ? "invalid filters" : "analytics unavailable" },
+      { status, headers: { "Cache-Control": "private, no-store" } });
+  }
+  return NextResponse.json(data, { headers: { "Cache-Control": "private, no-store" } });
 }
