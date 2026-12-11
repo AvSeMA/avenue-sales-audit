@@ -6,6 +6,7 @@ DECLARE
   role_name text;
   privilege_name text;
   cnt integer := 0;
+  col record;
 BEGIN
   FOR tbl IN
     SELECT n.nspname AS schema_name, c.relname AS table_name, c.oid, c.relrowsecurity
@@ -21,6 +22,19 @@ BEGIN
         IF has_table_privilege(role_name, tbl.oid, privilege_name) THEN
           RAISE EXCEPTION 'Unexpected % privilege for % on %.%', privilege_name, role_name, tbl.schema_name, tbl.table_name;
         END IF;
+      END LOOP;
+    END LOOP;
+    FOR col IN
+      SELECT attname FROM pg_attribute
+      WHERE attrelid=tbl.oid AND attnum > 0 AND NOT attisdropped
+    LOOP
+      FOREACH role_name IN ARRAY ARRAY['anon','authenticated'] LOOP
+        FOREACH privilege_name IN ARRAY ARRAY['SELECT','INSERT','UPDATE','REFERENCES'] LOOP
+          IF has_column_privilege(role_name, tbl.oid, col.attname, privilege_name) THEN
+            RAISE EXCEPTION 'Unexpected column % for % on %.%.%',
+              privilege_name, role_name, tbl.schema_name, tbl.table_name, col.attname;
+          END IF;
+        END LOOP;
       END LOOP;
     END LOOP;
   END LOOP;
