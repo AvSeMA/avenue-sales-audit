@@ -163,7 +163,9 @@ def map_message(mapped: dict[str, Any]) -> dict[str, Any]:
         "f_008_messendzher_max_telegram": _display(mapped.get("messenger_type")),
         "f_008_messendzher_max_telegram_id": None,
         "f_009_data_otpravki_at": sent,
-        "f_009_data_otpravki_date": _date(sent),
+        # Schema allows either the exact instant or a calendar-only date.
+        # Keep the source timestamp; do not write both representations.
+        "f_009_data_otpravki_date": None,
         "f_010_vremya_otpravki": _display(mapped.get("sent_time_samara")),
         "f_010_vremya_otpravki_id": None,
         "f_011_napravlenie_soobshcheniya": _display(mapped.get("direction")),
@@ -173,9 +175,9 @@ def map_message(mapped: dict[str, Any]) -> dict[str, Any]:
         "f_013_tip_soobshcheniya": _display(mapped.get("message_type")),
         "f_013_tip_soobshcheniya_id": None,
         "f_014_data_i_vremya_dostavki_at": delivered,
-        "f_014_data_i_vremya_dostavki_date": _date(delivered),
+        "f_014_data_i_vremya_dostavki_date": None,
         "f_015_data_i_vremya_prochteniya_at": read,
-        "f_015_data_i_vremya_prochteniya_date": _date(read),
+        "f_015_data_i_vremya_prochteniya_date": None,
         "f_016_id_soobshcheniya_na_kotoroe_otvech": _text(mapped.get("reply_to_message_id")),
         "f_017_nalichie_izobrazheniya": mapped.get("has_image"),
         "f_018_nalichie_dokumenta": mapped.get("has_document"),
