@@ -265,3 +265,49 @@ Two Supabase-managed roles, `supabase_read_only_user` and `supabase_etl_admin`, 
 4. Keep `supabase_admin` platform defaults and the managed ETL/read-only roles under separate review; do not grant them to client applications.
 
 **Final P0-01 status:** APPLIED and POST-VERIFIED for the 54 application tables, public sequences, analytics service-role grants and postgres-owned future defaults. Remaining follow-ups are explicitly scoped above; no claim is made that every Supabase platform setting or deployed HTTP session has been independently tested.
+
+
+---
+
+## Strict P0-01 acceptance follow-up (2026-12-11)
+
+**Overall Definition of Done: PARTIAL / BLOCKED.** The applied production migration remains verified. This section supersedes any wording suggesting complete task acceptance. No new production DDL, credential changes, paid resources, or external collector calls were performed in this follow-up.
+
+| Item | Status | Evidence / next action |
+|---|---|---|
+| 1. Data API exposed schemas | BLOCKED | Read-only catalog query against pg_db_role_setting, filtering pgrst.db_schemas, returned zero rows. The management session setting was previously unset. Neither establishes the actual exposed schema list. Confirm in Supabase Dashboard > Integrations > Data API > Settings, or via authorized Management API. Direct HTTP from this execution environment failed DNS resolution (curl exit 6). |
+| 2. Authenticated deployed HTTP smoke | BLOCKED | No connected Vercel integration or authorized test session available. Existing direct SQL RPC smoke and source inspection are not equivalent to deployed HTTP. Verify unauthenticated rejection and authenticated dashboard/deals responses with an authorized account and a future-only filter, without logging cookies, tokens or customer rows. |
+| 3. Four production collectors after migration | BLOCKED | SELECT grouped by source_name/status from public.ingestion_runs with started_at >= 2026-12-11 16:32:43 UTC returned zero rows. Last recorded starts: amoCRM Dec 10 12:33 UTC; Radist Dec 10 13:35 UTC; onlinepbx Dec 11 07:52 UTC; Summari Dec 11 08:21 UTC. Wait for normal runs or obtain approval for bounded external calls, then verify run status and aggregate saved counts. Prior isolated CI and DATABASE_URL role probe remain PASS. |
+| 4. supabase_admin defaults | BLOCKED (platform boundary) | Live pg_roles confirms supabase_admin is superuser and postgres is not a member; postgres is not superuser. Do not attempt escalation. All existing application objects are postgres-owned. Request platform-supported remediation or documented exception from owner. |
+| 5. Managed ETL/read-only roles | BLOCKED for necessity determination | Live effective privilege query: each role can SELECT 54/54 tables; neither has INSERT/UPDATE/DELETE/TRUNCATE on these tables; both have BYPASSRLS and LOGIN. pg_stat_activity returned zero current connections for either role, which is not evidence of historical non-use. Confirm configured ETL/replication/read-only integrations and platform requirements before changing anything. |
+| 6. P0-04 and P0-11 prerequisites | BLOCKED | GitHub PR search P0-04 returned zero matches; P0-11 returned PR #13 only, not independent completion evidence. Exact task documents and pre-rollout acceptance evidence not available in this follow-up. Obtain both original task specs and verify their acceptance separately. Do not retrospectively claim prerequisites were met. |
+| 7. CLI/staging deviation | DOCUMENTED | No Supabase CLI or Docker executable in current execution environment. Original migration was versioned and applied via Supabase connector, not generated through CLI. Free PostgreSQL 17 synthetic fixture and rollback-only live catalog test passed, but not a full Supabase staging clone. No paid branch authorized. Owner must explicitly accept alternative or provide a zero-cost full-parity environment; documentation alone does not satisfy strict staging requirement. |
+
+### Reproducible read-only checks
+
+```sql
+SELECT coalesce(r.rolname,'ALL') AS role, coalesce(d.datname,'ALL') AS db, s AS setting
+FROM pg_db_role_setting x LEFT JOIN pg_roles r ON r.oid=x.setrole
+LEFT JOIN pg_database d ON d.oid=x.setdatabase
+CROSS JOIN LATERAL unnest(x.setconfig) s WHERE s LIKE 'pgrst.db_schemas=%';
+
+SELECT source_name,status,count(*) AS runs,min(started_at),max(finished_at),sum(records_saved)
+FROM public.ingestion_runs WHERE started_at >= timestamptz '2026-12-11 16:32:43+00'
+GROUP BY source_name,status;
+
+SELECT rolname,rolsuper,rolbypassrls,rolcanlogin,pg_has_role(current_user,oid,'MEMBER') AS member
+FROM pg_roles WHERE rolname IN ('postgres','supabase_admin','supabase_read_only_user','supabase_etl_admin','authenticator');
+
+SELECT r.rolname,
+ count(*) FILTER (WHERE has_table_privilege(r.oid,c.oid,'SELECT')) AS readable,
+ count(*) FILTER (WHERE has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')) AS writable
+FROM pg_roles r CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE r.rolname IN ('supabase_read_only_user','supabase_etl_admin','anon','authenticated')
+AND n.nspname IN ('public','analytics') AND c.relkind IN ('r','p')
+GROUP BY r.rolname ORDER BY r.rolname;
+
+SELECT usename,count(*) AS connections FROM pg_stat_activity
+WHERE usename IN ('supabase_read_only_user','supabase_etl_admin') GROUP BY usename;
+```
+
+All five SQL checks returned successfully. The client roles each had zero readable and writable tables in the effective privilege check. Existing regression evidence remains in the previous sections. No new production changes were made. Full task acceptance remains blocked until the above checks are resolved or the owner explicitly accepts documented deviations.
