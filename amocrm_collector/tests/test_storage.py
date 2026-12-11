@@ -44,7 +44,7 @@ class StorageTests(unittest.TestCase):
         self.assertIsNone(store.get_state("contacts"))
 
     def test_only_documented_amo_sections_and_target_table_names_are_allowed(self):
-        self.assertEqual(ALLOWED_SECTION_IDS, frozenset(range(1, 15)))
+        self.assertEqual(ALLOWED_SECTION_IDS, frozenset({1,2,3,4,5,6,7,10,11,12,13,14}))
         self.assertTrue(ALLOWED_TABLE.fullmatch("src_01_amocrm_1_kontakty_vsya_klientskaya_baza"))
         self.assertFalse(ALLOWED_TABLE.fullmatch("mapped_records"))
         self.assertFalse(ALLOWED_TABLE.fullmatch("src_17_radist_data"))
