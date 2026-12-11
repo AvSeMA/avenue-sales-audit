@@ -219,6 +219,36 @@ def map_client(mapped: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def map_chat_index_contact(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """Map only contact evidence present in a persisted RADIST inbox index row."""
+    contact_id = _text(raw.get("contact_id"))
+    if not contact_id:
+        return None
+    chats = [chat for chat in raw.get("chats", []) if isinstance(chat, dict)]
+    # Channel 76759 is the approved TG Avenue connection. Do not treat MAX
+    # usernames or messenger chat IDs as Telegram profile identifiers.
+    telegram_chats = [chat for chat in chats if str(chat.get("connection_id")) == "76759"]
+    first_value = lambda items, key: next(
+        (_text(item.get(key)) for item in items if item.get(key) not in (None, "")), None
+    )
+    mapped = {
+        "radist_contact_id": contact_id,
+        "radist_contact_name": _text(raw.get("contact_name") or raw.get("name")),
+        # The inbox index has no contact-card phone array; do not infer the
+        # contact phone from a chat-level phone field.
+        "radist_contact_phone": None,
+        "chat_phone": first_value(chats, "phone"),
+        # The index has no Telegram user_id field. source_chat_id is a chat ID,
+        # so it must not be copied into the distinct user-ID field.
+        "telegram_user_id": None,
+        "telegram_username": first_value(telegram_chats, "username"),
+        "max_user_id": None,
+        "social_profile_link": first_value(telegram_chats, "profile_link") or first_value(chats, "profile_link"),
+        "client_chats": chats or None,
+    }
+    return map_client(mapped)
+
+
 def map_author(mapped: dict[str, Any]) -> dict[str, Any]:
     return {
         "f_047_id_avtora_soobshcheniya_radist": _text(mapped.get("author_id")),
@@ -408,6 +438,7 @@ def run(start_date: str) -> dict[str, int]:
     import psycopg
 
     counts = {"source_messages": 0, "eligible_messages": 0,
+              "source_chat_index_contacts": 0,
               "messages_inserted": 0, "messages_updated": 0,
               "messages_record_ids_reassigned": 0,
               "clients_inserted": 0, "clients_updated": 0,
@@ -473,6 +504,31 @@ def run(start_date: str) -> dict[str, int]:
         for contact_id, raw in contact_rows:
             if str(contact_id) in client_raw and isinstance(raw, dict):
                 client_raw[str(contact_id)] = raw
+        # Inbox chat-index contact rows were already fetched and persisted by
+        # the collector. Use them as the source for section 18 without making
+        # another Radist API request.
+        index_rows = conn.execute(
+            sql.SQL("SELECT external_id,raw FROM {}.records WHERE entity_type='chat_index' AND raw ? 'chats' ORDER BY external_id")
+            .format(sql.Identifier(schema))
+        ).fetchall()
+        counts["source_chat_index_contacts"] = len(index_rows)
+        for contact_id, raw in index_rows:
+            if not isinstance(raw, dict):
+                continue
+            mapped_client = map_chat_index_contact(raw)
+            if mapped_client is None:
+                continue
+            contact_key = _text(mapped_client.get("f_028_id_kontakta_radist"))
+            if contact_key is None:
+                continue
+            target = clients.setdefault(contact_key, {})
+            # Keep any richer, direct contact-card/message evidence already
+            # available; the chat index fills only still-empty source fields.
+            for column, value in mapped_client.items():
+                if value is not None:
+                    target.setdefault(column, value)
+            target["f_028_id_kontakta_radist"] = contact_key
+            client_raw[contact_key] = raw
         # A current sequence needs no global table lock, so other collectors can
         # continue writing source_records during the RADIST mapping transaction.
         sequence_name, sequence_value, sequence_called, sequence_floor = _record_id_sequence_state(conn)
