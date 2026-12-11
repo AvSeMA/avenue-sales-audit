@@ -146,7 +146,13 @@ class SupabaseSourceAdapter:
         import psycopg
 
         normalized = database_url.replace("postgresql+psycopg://", "postgresql://", 1)
-        self.conn = psycopg.connect(normalized, autocommit=True)
+        # Source mapping is inspection-only; enforce that at the session level
+        # so an accidental future statement cannot mutate the production DB.
+        self.conn = psycopg.connect(
+            normalized,
+            autocommit=True,
+            options="-c default_transaction_read_only=on",
+        )
 
     def close(self) -> None:
         self.conn.close()
