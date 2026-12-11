@@ -49,8 +49,11 @@ class StartDateTests(unittest.TestCase):
             return leads, store
 
         leads, store = asyncio.run(run_case())
-        self.assertEqual(seen[0]["filter[created_at][from]"], str(cutoff - 1))
-        self.assertEqual([x["id"] for x in leads], [2])
+        self.assertEqual(seen[0]["filter[pipeline_id]"], "379278")
+        # Older target-pipeline deals remain relationship anchors, but only
+        # records on or after the cutoff are persisted.
+        self.assertNotIn("filter[created_at][from]", seen[0])
+        self.assertEqual([x["id"] for x in leads], [1, 2])
         self.assertEqual([row["id"] for name, row in store.saved if name == "leads"], [2])
 
     def test_related_items_before_cutoff_are_neither_saved_nor_used(self):

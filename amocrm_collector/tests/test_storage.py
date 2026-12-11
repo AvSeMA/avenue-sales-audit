@@ -206,6 +206,7 @@ class StorageTests(unittest.TestCase):
 
     def test_legacy_parent_upsert_returns_and_validates_owner(self):
         store = object.__new__(AmoCRMMapperStore)
+        store.fill_missing = False
         store.conn = Mock()
         store.identity_registry_fields = {(2, "22"): 22}
         store.section_policy = {2: "A1"}
@@ -245,6 +246,7 @@ class StorageTests(unittest.TestCase):
 
     def test_legacy_parent_upsert_rejects_different_owner(self):
         store = object.__new__(AmoCRMMapperStore)
+        store.fill_missing = False
         store.conn = Mock()
         store.identity_registry_fields = {(2, "22"): 22}
         store.section_policy = {2: "A1"}
