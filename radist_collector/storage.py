@@ -32,59 +32,31 @@ class PostgresStore:
         self.conn.close()
 
     def install_schema(self) -> None:
-        from psycopg import sql
-
-        s = sql.Identifier(self.schema)
-        self.conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {} ").format(s))
-        self.conn.execute(sql.SQL("""
-            CREATE TABLE IF NOT EXISTS {}.records (
-                entity_type text NOT NULL,
-                external_id text NOT NULL,
-                raw jsonb NOT NULL,
-                mapped jsonb,
-                ingested_at timestamptz NOT NULL DEFAULT now(),
-                PRIMARY KEY(entity_type, external_id)
-            )
-        """).format(s))
-        self.conn.execute(sql.SQL("""
-            CREATE TABLE IF NOT EXISTS {}.checkpoints (
-                entity_type text NOT NULL,
-                external_id text NOT NULL,
-                cursor text,
-                cursor_time timestamptz,
-                latest_time timestamptz,
-                lower_bound timestamptz,
-                baseline_time timestamptz,
-                complete boolean NOT NULL DEFAULT false,
-                updated_at timestamptz NOT NULL DEFAULT now(),
-                PRIMARY KEY(entity_type, external_id)
-            )
-        """).format(s))
-        self.conn.execute(sql.SQL("ALTER TABLE {}.checkpoints ADD COLUMN IF NOT EXISTS latest_time timestamptz").format(s))
-        self.conn.execute(sql.SQL("ALTER TABLE {}.checkpoints ADD COLUMN IF NOT EXISTS lower_bound timestamptz").format(s))
-        self.conn.execute(sql.SQL("ALTER TABLE {}.checkpoints ADD COLUMN IF NOT EXISTS baseline_time timestamptz").format(s))
-        self.conn.execute(sql.SQL("""
-            CREATE TABLE IF NOT EXISTS {}.quarantine (
-                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                entity_type text NOT NULL,
-                reason text NOT NULL,
-                raw jsonb NOT NULL,
-                created_at timestamptz NOT NULL DEFAULT now()
-            )
-        """).format(s))
-        self.conn.execute(sql.SQL("""
-            CREATE TABLE IF NOT EXISTS {}.sync_runs (
-                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                started_at timestamptz NOT NULL DEFAULT now(),
-                finished_at timestamptz,
-                mode text NOT NULL,
-                status text NOT NULL,
-                records_seen bigint NOT NULL DEFAULT 0,
-                details jsonb NOT NULL DEFAULT '{{}}'::jsonb
-            )
-        """).format(s))
-        self.conn.execute(sql.SQL("CREATE INDEX IF NOT EXISTS records_type_ingested_idx ON {}.records(entity_type, ingested_at)").format(s))
-        self.conn.commit()
+        """Validate pre-provisioned schema without executing DDL."""
+        required = {
+            "records": {"entity_type", "external_id", "raw", "mapped", "ingested_at"},
+            "checkpoints": {"entity_type", "external_id", "cursor", "cursor_time",
+                            "latest_time", "lower_bound", "baseline_time", "complete", "updated_at"},
+            "quarantine": {"id", "entity_type", "reason", "raw", "created_at"},
+            "sync_runs": {"id", "started_at", "finished_at", "mode", "status", "records_seen", "details"},
+        }
+        try:
+            rows = self.conn.execute(
+                "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema=%s",
+                (self.schema,),
+            ).fetchall()
+            actual = {}
+            for table, column in rows:
+                actual.setdefault(table, set()).add(column)
+            # INSERT-only quarantine columns are visible through INSERT privileges.
+            missing = sorted(f"{table}.{column}" for table, columns in required.items()
+                             for column in columns - actual.get(table, set()))
+            if missing:
+                raise RuntimeError("Radist schema must be provisioned by migration: " + ", ".join(missing))
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
 
     def start_run(self, mode: str) -> int:
         cur = self.conn.execute(
