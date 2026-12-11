@@ -1,28 +1,26 @@
 -- P0-01 containment; DO NOT apply to production until owner approval and rollout checks.
 -- Production snapshot 2026-12-11: 54 tables in public/analytics; 53 missing RLS.
 -- Public tables carry client TRUNCATE/REFERENCES/TRIGGER/MAINTAIN grants; RLS does not protect TRUNCATE.
--- Also close current and future public-schema grants for server-only service_role and client roles.
+-- User tables are postgres-owned; Supabase's separate supabase_admin defaults are platform-managed.
 BEGIN;
 DO $$
 DECLARE
   actual_count integer;
   disabled_count integer;
+  unexpected_owner_count integer;
   item record;
   col record;
   seq record;
-  creator_role text;
 BEGIN
-  SELECT count(*), count(*) FILTER (WHERE NOT c.relrowsecurity)
-    INTO actual_count, disabled_count
+  SELECT count(*), count(*) FILTER (WHERE NOT c.relrowsecurity),
+         count(*) FILTER (WHERE pg_get_userbyid(c.relowner) <> 'postgres')
+    INTO actual_count, disabled_count, unexpected_owner_count
   FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
   WHERE c.relkind IN ('r','p') AND n.nspname IN ('public','analytics');
-  IF actual_count <> 54 OR disabled_count <> 53 THEN
-    RAISE EXCEPTION 'P0-01 drift: found % tables, % missing RLS; expected 54/53',
-      actual_count, disabled_count;
-  END IF;
-
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='supabase_admin') THEN
-    RAISE EXCEPTION 'P0-01 prerequisite missing: expected role supabase_admin';
+  IF actual_count <> 54 OR disabled_count <> 53 OR unexpected_owner_count <> 0 THEN
+    RAISE EXCEPTION
+      'P0-01 drift: found % tables, % missing RLS, % non-postgres owners; expected 54/53/0',
+      actual_count, disabled_count, unexpected_owner_count;
   END IF;
 
   FOR item IN
@@ -78,21 +76,13 @@ BEGIN
       seq.schema_name, seq.sequence_name);
   END LOOP;
 
-  -- Supabase has default ACL entries for both postgres and supabase_admin in public.
-  -- Harden future objects too; future server access must be granted explicitly per object.
-  FOREACH creator_role IN ARRAY ARRAY['postgres','supabase_admin'] LOOP
-    EXECUTE format(
-      'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL PRIVILEGES ON TABLES FROM anon, authenticated, service_role, PUBLIC',
-      creator_role
-    );
-    EXECUTE format(
-      'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL PRIVILEGES ON SEQUENCES FROM anon, authenticated, service_role, PUBLIC',
-      creator_role
-    );
-    EXECUTE format(
-      'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated, service_role, PUBLIC',
-      creator_role
-    );
-  END LOOP;
+  -- Harden future public objects created by postgres (the owner of all 54 current application tables).
+  -- supabase_admin is a separate platform superuser and postgres cannot alter its default ACLs.
+  EXECUTE
+    'ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL PRIVILEGES ON TABLES FROM anon, authenticated, service_role, PUBLIC';
+  EXECUTE
+    'ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL PRIVILEGES ON SEQUENCES FROM anon, authenticated, service_role, PUBLIC';
+  EXECUTE
+    'ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated, service_role, PUBLIC';
 END $$;
 COMMIT;
