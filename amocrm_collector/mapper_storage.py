@@ -832,9 +832,19 @@ class AmoCRMMapperStore:
                         source_updated_at=EXCLUDED.source_updated_at
                     WHERE source_records.section_id=EXCLUDED.section_id
                       AND source_records.record_kind=EXCLUDED.record_kind
+                      AND (source_records.raw_payload, source_records.source_created_at,
+                           source_records.source_updated_at) IS DISTINCT FROM
+                          (EXCLUDED.raw_payload,
+                           COALESCE(source_records.source_created_at,EXCLUDED.source_created_at),
+                           EXCLUDED.source_updated_at)
                 RETURNING record_id,section_id,record_kind
                 """, (existing_record_id, section_id, entity_type, record_key, identity_origin,
                       external_record_id, key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+                if row is None:
+                    row = self.conn.execute(
+                        "SELECT record_id,section_id,record_kind FROM public.source_records WHERE record_id=%s",
+                        (existing_record_id,),
+                    ).fetchone()
             if not row:
                 raise RuntimeError(f"Не удалось привязать amoCRM row к source_records: {section_id}/{record_key}")
             if int(row[1]) != section_id or str(row[2]) != entity_type:
@@ -869,9 +879,22 @@ class AmoCRMMapperStore:
                 DO UPDATE SET raw_payload=EXCLUDED.raw_payload,
                               source_created_at=COALESCE(source_records.source_created_at,EXCLUDED.source_created_at),
                               source_updated_at=EXCLUDED.source_updated_at
+                WHERE source_records.section_id=EXCLUDED.section_id
+                  AND source_records.record_kind=EXCLUDED.record_kind
+                  AND (source_records.raw_payload, source_records.source_created_at,
+                       source_records.source_updated_at) IS DISTINCT FROM
+                      (EXCLUDED.raw_payload,
+                       COALESCE(source_records.source_created_at,EXCLUDED.source_created_at),
+                       EXCLUDED.source_updated_at)
                 RETURNING record_id
             """, (section_id, entity_type, record_key, identity_origin, external_record_id,
                   key_registry_id, policy, raw_json, created_at, updated_at)).fetchone()
+            if row is None:
+                row = self.conn.execute("""
+                    SELECT record_id FROM public.source_records
+                    WHERE section_id=%s AND record_kind=%s AND record_key=%s AND analysis_run_id IS NULL
+                    LIMIT 1
+                """, (section_id, entity_type, record_key)).fetchone()
         if not row:
             raise RuntimeError(f"Не удалось создать amoCRM source_record: {section_id}/{record_key}")
         return int(row[0])

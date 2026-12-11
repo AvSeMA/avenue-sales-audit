@@ -219,6 +219,29 @@ class StorageTests(unittest.TestCase):
         statement = str(store.conn.execute.call_args.args[0])
         self.assertIn("RETURNING record_id,section_id,record_kind", statement)
         self.assertIn("WHERE source_records.section_id=EXCLUDED.section_id", statement)
+        self.assertIn("IS DISTINCT FROM", statement)
+
+    def test_unchanged_source_record_is_read_after_noop_upsert(self):
+        store = object.__new__(AmoCRMMapperStore)
+        store.conn = Mock()
+        store.identity_registry_fields = {(2, "22"): 22}
+        store.section_policy = {2: "A1"}
+        no_change = Mock()
+        no_change.fetchone.return_value = None
+        existing = Mock()
+        existing.fetchone.return_value = (90001,)
+        store.conn.execute.side_effect = [no_change, existing]
+
+        record_id = store._ensure_source_record(
+            2, "leads", "501", None, {"id": 501}, 22
+        )
+
+        self.assertEqual(record_id, 90001)
+        upsert_sql = str(store.conn.execute.call_args_list[0].args[0])
+        self.assertIn("IS DISTINCT FROM", upsert_sql)
+        select_sql, select_params = store.conn.execute.call_args_list[1].args
+        self.assertIn("SELECT record_id FROM public.source_records", str(select_sql))
+        self.assertEqual(select_params, (2, "leads", "501"))
 
     def test_legacy_parent_upsert_rejects_different_owner(self):
         store = object.__new__(AmoCRMMapperStore)
