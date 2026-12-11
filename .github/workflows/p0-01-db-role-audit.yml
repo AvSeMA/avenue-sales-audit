@@ -7,6 +7,7 @@ on:
       - security/p0-01-contain-table-acl
     paths:
       - .github/workflows/p0-01-db-role-audit.yml
+      - database/scripts/probe_collector_db_role.py
 
 permissions:
   contents: read
