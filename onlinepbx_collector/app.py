@@ -89,8 +89,7 @@ def main() -> int:
 
     client = OnlinePBXClient(os.environ["ONLINEPBX_DOMAIN"], os.environ["ONLINEPBX_API_KEY"])
     conn = psycopg.connect(os.environ["DATABASE_URL"])
-    # Reconcile the shared PK sequence with committed rows before writing.
-    conn.execute("SELECT setval(pg_get_serial_sequence('public.source_records','record_id')::regclass, GREATEST((SELECT COALESCE(MAX(record_id),1) FROM public.source_records), (SELECT last_value FROM public.source_records_record_id_seq)), true)")
+    # Shared sequence is provisioned by the owner before collection.
     conn.commit()
     run_id = _insert_run(conn)
     seen = saved = excluded = 0
