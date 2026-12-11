@@ -311,3 +311,17 @@ WHERE usename IN ('supabase_read_only_user','supabase_etl_admin') GROUP BY usena
 ```
 
 All five SQL checks returned successfully. The client roles each had zero readable and writable tables in the effective privilege check. Existing regression evidence remains in the previous sections. No new production changes were made. Full task acceptance remains blocked until the above checks are resolved or the owner explicitly accepts documented deviations.
+
+
+### Vercel connector follow-up (2026-12-11 17:13 UTC)
+
+The Vercel account connection became available after the preceding assessment. Actual project **avenue-sales-dashboard** (id prj_YiBfyXMCSF5v8Ytz3cJte3uvKkcY), team Hobby, Git-linked to AvSeMA/avenue-sales-audit, was discovered. The last production deployment built from main commit f677415ea808062a017a390def3da21a308e92a6 was READY. Project production domain: https://avenue-sales-dashboard.vercel.app. Environment variable *names* SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY are present for production and preview (encrypted/sensitive; values not read or modified). Presence alone does not establish that the values are nonempty or valid.
+
+Production HTTP requests via the connected Vercel fetch action (no user session, future-only filters):
+- GET / => HTTP 200, Supabase Auth login form rendered.
+- GET /api/dashboard?date_from=2099-01-01&date_to=2099-01-02 => **HTTP 401**, JSON `{"error":"unauthorized"}`, so unauthenticated route rejection **PASS**.
+- GET /api/deals?date_from=2099-01-01&date_to=2099-01-02 => HTTP 404. This URL is not the confirmed deals route: source file at sales-dashboard/app/api/deals/route.ts does not exist on main; do not treat this as proof of a defect in the actual deals endpoint.
+
+Vercel runtime error clusters for the last 24h exposed an **earlier** issue: 11 `Missing server-side Supabase service key` errors on /api/dashboard, first 2026-12-10 12:47:31Z, last 2026-12-11 11:00:55Z (before the P0-01 migration), 6 users; these do not prove a current failure. The last-hour error query returned no runtime errors; the last-20-minute filtered log query returned no matching logs. The latter is not evidence that an authorized post-migration dashboard request succeeded.
+
+**Item #2 updated: unauthenticated HTTP negative smoke PASS; authorized HTTP positive smoke still BLOCKED** pending a permitted Supabase Auth test account/session, which must not be logged or included in this report. Vercel project/deployment discovery and metadata review are now done. No configuration or deployment change occurred.
