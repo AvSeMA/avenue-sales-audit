@@ -15,6 +15,7 @@ from .date_scope import created_on_or_after, start_timestamp
 from .storage import PostgresStore
 
 OVERLAP_SECONDS = 300
+DEFAULT_START_DATE = "2026-11-01"
 PHYSICAL_PIPELINE_ID = 379278
 RELATED_BATCH_SIZE = 100
 EVENTS_BATCH_SIZE = 10
@@ -62,7 +63,7 @@ def lead_relations(leads: Iterable[dict[str, Any]]) -> dict[str, set[str]]:
 
 
 def resources(page_size: int) -> list[tuple[str, str, str, int]]:
-    """Unscoped reference data and the intentionally complete contact list."""
+    """Reference data plus all contacts created inside the requested date window."""
     return [
         ("contacts", "api/v4/contacts", "contacts", min(page_size, 250)),
         ("users", "api/v4/users", "users", min(page_size, 250)),
@@ -81,6 +82,7 @@ async def collect_resource(
     *,
     mode: str,
     cutoff: int | None = None,
+    collected_rows: list[dict[str, Any]] | None = None,
 ) -> int:
     state = store.get_state(name) if mode == "incremental" and name != "talks" else None
     store.mark_started(name)
@@ -103,27 +105,30 @@ async def collect_resource(
     async for rows in api.pages(path, collection, page_size=page_size, params=params):
         if cutoff is not None and name in {"contacts", "events"}:
             rows = [row for row in rows if created_on_or_after(row, cutoff)]
+        if collected_rows is not None:
+            collected_rows.extend(rows)
         count += store.upsert_page(name, rows)
     store.mark_complete(name)
     return count
 
 
 async def collect_physical_leads(
-    api: AmoCRMClient, store: PostgresStore, cutoff: int | None = None
+    api: AmoCRMClient, store: PostgresStore, cutoff: int | None = None,
+    *, saved_rows_out: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Always read the complete target pipeline so activity scopes are never incomplete."""
+    """Read target-pipeline IDs for history scope; persist only in-window deal cards."""
     store.mark_started("leads")
     leads: list[dict[str, Any]] = []
     params = {
         "filter[pipeline_id]": PHYSICAL_PIPELINE_ID,
         "with": "contacts,loss_reason,source_id",
     }
-    if cutoff is not None:
-        params["filter[created_at][from]"] = max(0, cutoff - 1)
     async for rows in api.pages("api/v4/leads", "leads", page_size=250, params=params):
-        if cutoff is not None:
-            rows = [row for row in rows if created_on_or_after(row, cutoff)]
-        store.upsert_page("leads", rows)
+        eligible = [row for row in rows if cutoff is None or created_on_or_after(row, cutoff)]
+        if eligible:
+            store.upsert_page("leads", eligible)
+            if saved_rows_out is not None:
+                saved_rows_out.extend(eligible)
         leads.extend(rows)
     store.mark_complete("leads")
     return leads
@@ -274,11 +279,21 @@ async def collect_contact_chats(
     ordered = sorted(contact_ids)
     for offset in range(0, len(ordered), CONTACT_CHATS_BATCH_SIZE):
         batch = ordered[offset : offset + CONTACT_CHATS_BATCH_SIZE]
-        async for rows in api.pages(
-            "api/v4/contacts/chats", "chats", page_size=250,
-            params={"contact_id": batch},
-        ):
-            saved += store.upsert_page("contact_chats", rows)
+        try:
+            async for rows in api.pages(
+                "api/v4/contacts/chats", "chats", page_size=250,
+                params={"contact_id": batch},
+            ):
+                saved += store.upsert_page("contact_chats", rows)
+        except Exception as exc:
+            if "amoCRM HTTP 400:" in str(exc) and "Channel must be linked to your client" in str(exc):
+                print(
+                    "ПРЕДУПРЕЖДЕНИЕ: amoCRM /api/v4/contacts/chats недоступен: "
+                    "канал не подключён к клиенту; остальные разделы продолжают собираться.",
+                    file=sys.stderr,
+                )
+                return saved
+            raise
         heartbeat = getattr(store, "heartbeat", None)
         if callable(heartbeat):
             heartbeat()
@@ -289,13 +304,18 @@ async def collect_all(
     api: AmoCRMClient, store: PostgresStore, mode: str, cutoff: int | None = None
 ) -> dict[str, int]:
     # Pipeline-specific leads are fetched first to establish the exact ID scope.
-    leads = await collect_physical_leads(api, store, cutoff)
+    saved_leads: list[dict[str, Any]] = []
+    leads = await collect_physical_leads(api, store, cutoff, saved_rows_out=saved_leads)
     relations = lead_relations(leads)
+    contact_rows: list[dict[str, Any]] = []
 
-    base_jobs = [
-        (name, collect_resource(api, store, name, path, collection, page_size, mode=mode, cutoff=cutoff))
-        for name, path, collection, page_size in resources(250)
-    ]
+    base_jobs = []
+    for name, path, collection, page_size in resources(250):
+        base_jobs.append((name, collect_resource(
+            api, store, name, path, collection, page_size,
+            mode=mode, cutoff=cutoff,
+            collected_rows=contact_rows if name == "contacts" else None,
+        )))
     base_results = await asyncio.gather(*(job for _, job in base_jobs), return_exceptions=True)
     failures = [
         (name, result) for (name, _), result in zip(base_jobs, base_results)
@@ -305,7 +325,12 @@ async def collect_all(
         raise RuntimeError("Сбор справочников завершился с ошибками: " + ", ".join(
             f"{name}: {error}" for name, error in failures
         ))
-    results: dict[str, int] = {"leads": len(leads)}
+    # Histories, notes, tasks, chat links and talks cover every contact in the
+    # requested date window, including clients without a target-pipeline deal.
+    relations["contacts"].update(
+        value for row in contact_rows if (value := entity_id(row)) is not None
+    )
+    results: dict[str, int] = {"leads": len(saved_leads)}
     results.update({name: int(result) for (name, _), result in zip(base_jobs, base_results)})
 
     # Load small lookup tables before histories so dual-column references can
@@ -359,14 +384,20 @@ async def run(mode: str, env: dict[str, str] | None = None,
     db_url = env.get("DATABASE_URL", "").strip()
     if not base_url or not token or not db_url:
         raise ValueError("Заполните AMOCRM_BASE_URL, AMOCRM_ACCESS_TOKEN и DATABASE_URL в .env")
-    start_date = env.get("AMOCRM_START_DATE", "").strip()
-    cutoff = start_timestamp(start_date) if start_date else None
+    start_date = env.get("AMOCRM_START_DATE", DEFAULT_START_DATE).strip() or DEFAULT_START_DATE
+    if start_date < DEFAULT_START_DATE:
+        raise ValueError(
+            f"Граница загрузки не может быть раньше {DEFAULT_START_DATE} (Europe/Samara)"
+        )
+    cutoff = start_timestamp(start_date)
     schema = env.get("DB_SCHEMA", "public").strip()
     if schema != "public":
         raise ValueError("DB_SCHEMA должен быть public: сборщик не создаёт пользовательские схемы")
     if mode == "incremental":
         raise ValueError("Для incremental-сборки нужен утверждённый checkpoint; сейчас разрешён полный сбор")
-    store = PostgresStore(db_url, schema)
+    if mode not in {"auto", "full", "backfill"}:
+        raise ValueError(f"Режим {mode!r} не поддерживается; разрешены auto, full, backfill")
+    store = PostgresStore(db_url, schema, fill_missing=(mode == "backfill"))
     api = AmoCRMClient(
         base_url,
         token,
@@ -408,8 +439,9 @@ async def run(mode: str, env: dict[str, str] | None = None,
 def main() -> None:
     load_dotenv(Path(__file__).parent / ".env")
     parser = argparse.ArgumentParser(description="Сбор исходных данных amoCRM API v4 в PostgreSQL")
-    parser.add_argument("--mode", choices=("auto", "full", "incremental"), default="auto")
-    parser.add_argument("--start-date", help="Не загружать исходные записи до даты YYYY-MM-DD (Europe/Samara)")
+    parser.add_argument("--mode", choices=("auto", "full", "backfill"), default="full")
+    parser.add_argument("--start-date", default=DEFAULT_START_DATE,
+                        help="Загружать только записи created_at с даты YYYY-MM-DD (Europe/Samara); default 2026-11-01")
     parser.add_argument("--resume-from", choices=("talks",), help="Продолжить сбор с указанного ресурса по уже сохранённым данным")
     args = parser.parse_args()
     try:
