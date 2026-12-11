@@ -335,7 +335,7 @@ async def collect_all(
         store.upsert_page("leads", selected)
         saved_leads.extend(selected)
     historical = lead_relations(saved_leads)
-    relations = lead_relations(leads)
+    relations = lead_relations(saved_leads)
     contact_rows: list[dict[str, Any]] = []
 
     base_jobs = []
