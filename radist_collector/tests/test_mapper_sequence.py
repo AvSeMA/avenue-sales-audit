@@ -1,4 +1,4 @@
-from radist_collector.mapper import _record_id_sequence_floor, _same_source_identity
+from radist_collector.mapper import _record_id_sequence_floor, _same_source_identity, map_message
 
 
 def test_sequence_floor_advances_past_legacy_typed_ids():
@@ -21,3 +21,9 @@ def test_same_source_parent_must_match_section_kind_and_key():
     assert _same_source_identity(17, "radist_message", "msg-1", 17, "radist_message", "msg-1")
     assert not _same_source_identity(3, "leads", "leads:123", 17, "radist_message", "msg-1")
     assert not _same_source_identity(17, "radist_message", "msg-2", 17, "radist_message", "msg-1")
+
+
+def test_message_keeps_timestamp_without_duplicate_calendar_date():
+    mapped = map_message({"radist_message_id": "msg-1", "sent_at": "2026-11-01T10:00:00+04:00"})
+    assert mapped["f_009_data_otpravki_at"].isoformat() == "2026-11-01T06:00:00+00:00"
+    assert mapped["f_009_data_otpravki_date"] is None
