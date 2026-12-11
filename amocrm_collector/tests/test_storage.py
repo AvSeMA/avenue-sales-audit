@@ -19,20 +19,28 @@ class StorageTests(unittest.TestCase):
         store = object.__new__(PostgresStore)
         store.store = Mock()
         store.store.upsert_page.return_value = 1
+        store.lock_conn = Mock()
+        store.run_id = 1
+        store.records_seen = store.records_saved = 0
         rows = [{"id": 7, "name": "Тест"}]
 
         self.assertEqual(store.upsert_page("contacts", rows), 1)
         store.store.upsert_page.assert_called_once_with("contacts", rows)
 
-    def test_lifecycle_does_not_create_or_write_a_run_ledger(self):
+    def test_lifecycle_registers_run_and_checkpoint(self):
         store = object.__new__(PostgresStore)
-        store.conn = Mock()
-        store.start_run("full")
+        store.lock_conn = Mock()
+        store.lock_conn.execute.return_value.fetchone.return_value = (42,)
+        store.start_date = "2026-11-01"
+        store.records_seen = store.records_saved = 0
+        self.assertEqual(store.start_run("full"), 42)
         store.mark_started("contacts")
         store.mark_complete("contacts")
-        store.finish_run(0, "succeeded", 1, {})
-
-        store.conn.execute.assert_not_called()
+        store.finish_run(42, "succeeded", 0, {})
+        statements = [call.args[0] for call in store.lock_conn.execute.call_args_list]
+        self.assertTrue(any("INSERT INTO public.ingestion_runs" in s for s in statements))
+        self.assertEqual(sum("INSERT INTO public.ingestion_checkpoints" in s for s in statements), 2)
+        self.assertTrue(any("finished_at=now()" in s for s in statements))
         self.assertIsNone(store.get_state("contacts"))
 
     def test_only_documented_amo_sections_and_target_table_names_are_allowed(self):

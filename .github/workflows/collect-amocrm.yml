@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: collect-amocrm-${{ github.ref }}
+  group: collect-amocrm-production
   cancel-in-progress: false
 
 jobs:
@@ -59,4 +59,5 @@ jobs:
           AMOCRM_START_DATE: ${{ inputs.start_date }}
           AMOCRM_REQUESTS_PER_SECOND: '6'
           AMOCRM_MAX_CONCURRENCY: '6'
+          AMOCRM_SOFT_TIMEOUT_SECONDS: '9600'
         run: python -m amocrm_collector --mode full --start-date "$AMOCRM_START_DATE"
