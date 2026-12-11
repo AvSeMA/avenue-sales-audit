@@ -1,0 +1,276 @@
+name: P0-11 isolated encrypted logical restore drill
+on:
+  push:
+    branches: [p0-11-restore-runbook]
+    paths: ['.github/workflows/p0-11-isolated-restore.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: p0-11-read-only-restore
+  cancel-in-progress: false
+jobs:
+  drill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Prepare tools without production credentials
+        run: |
+          python3 -m venv "$RUNNER_TEMP/p011-venv"
+          "$RUNNER_TEMP/p011-venv/bin/pip" install 'psycopg[binary]==3.2.12'
+          docker pull postgres:17.12
+      - name: Read-only snapshot, encrypted stream, isolated restore and verification
+        env:
+          SOURCE_DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        shell: bash
+        run: |
+          set +x
+          umask 077
+          "$RUNNER_TEMP/p011-venv/bin/python" - <<'PY'
+          import datetime as dt
+          import json, os, re, secrets, subprocess, tempfile, time
+          from urllib.parse import urlsplit, unquote
+          import psycopg
+          from psycopg import sql
+
+          REF = 'yhiigmcaejbkeqprzyvi'
+          SCHEMAS = ('public','analytics','radist_raw','auth','storage','supabase_migrations')
+          IMAGE = 'postgres:17.12'
+          TARGET = 'p011_restore'
+          NAME = 'p011-private-' + secrets.token_hex(5)
+          started = time.monotonic()
+          phase = 'identity'
+          dump_path = None
+          # Never display a DSN, individual row, password hash, dump, or raw database error.
+          def utc():
+              return dt.datetime.now(dt.timezone.utc)
+          def safe_error(path):
+              try:
+                  s = open(path, encoding='utf-8', errors='replace').read()
+              except OSError:
+                  return 'no diagnostic'
+              for pattern, label in [
+                  (r'permission denied', 'permission_denied'),
+                  (r'password authentication failed', 'authentication_failed'),
+                  (r'could not translate host name|could not connect|connection.*failed', 'connection_failed'),
+                  (r'invalid snapshot identifier|snapshot.*not found', 'snapshot_unavailable'),
+                  (r'extension .*not available|extension control file', 'extension_unavailable'),
+                  (r'role "[a-zA-Z0-9_]+" does not exist', 'missing_role'),
+                  (r'schema "[a-zA-Z0-9_]+" already exists', 'duplicate_schema'),
+                  (r'does not exist', 'missing_dependency'),
+                  (r'violates .*constraint', 'constraint_violation'),
+                  (r'not permitted|must be superuser', 'privilege_restriction'),
+              ]:
+                  if re.search(pattern,s,re.I):
+                      # Print only a fixed category; not the source error text.
+                      return label
+              return 'unclassified_error'
+          def run(args, *, log, input=None, stdout=subprocess.PIPE):
+              p = subprocess.run(args, input=input, stdout=stdout, stderr=log, check=False)
+              if p.returncode:
+                  raise RuntimeError('command_exit_' + str(p.returncode))
+              return p.stdout
+
+          # Target has no network interface other than loopback and no published port.
+          def target_sql(query, log):
+              result = run(['docker','exec','-i','-e','PGOPTIONS=-c timezone=UTC -c datestyle=ISO,MDY -c bytea_output=hex -c search_path=pg_catalog',
+                            NAME,'psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U','postgres','-d',TARGET],
+                           input=query.encode(), log=log)
+              return result.decode().strip()
+
+          def table_query(schema, table):
+              # Identifier quoting, not SQL interpolation of values or credentials.
+              name = sql.Identifier(schema,table).as_string()
+              return ("SELECT jsonb_build_array(count(*),coalesce(md5(string_agg(h,'' ORDER BY h)),md5(''))) "
+                      "FROM (SELECT md5(to_jsonb(t)::text) AS h FROM "+name+" t) AS rows")
+
+          schema_list = ",".join("'" + s + "'" for s in SCHEMAS)
+          catalog_query = """
+          WITH rel AS (
+            SELECT n.nspname AS schema_name,c.relname,c.relkind,c.relrowsecurity,c.relforcerowsecurity,
+                   pg_get_userbyid(c.relowner) AS owner
+            FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname IN (""" + schema_list + """) AND c.relkind IN ('r','p','v','m','S')
+          ), cols AS (
+            SELECT n.nspname,c.relname,row_number() OVER (PARTITION BY n.nspname,c.relname ORDER BY a.attnum) AS attnum,a.attname,format_type(a.atttypid,a.atttypmod) typ,
+                   a.attnotnull,a.attidentity,a.attgenerated,pg_get_expr(ad.adbin,ad.adrelid) AS default_expr
+            FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+            LEFT JOIN pg_attrdef ad ON ad.adrelid=a.attrelid AND ad.adnum=a.attnum
+            WHERE n.nspname IN (""" + schema_list + """) AND c.relkind IN ('r','p','v','m') AND a.attnum>0 AND NOT a.attisdropped
+          ), cons AS (
+            SELECT n.nspname,c.relname,k.conname,pg_get_constraintdef(k.oid,true) AS def
+            FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname IN (""" + schema_list + """)
+          ), idx AS (
+            SELECT n.nspname,c.relname,i.relname AS idxname,pg_get_indexdef(i.oid) AS def
+            FROM pg_index x JOIN pg_class c ON c.oid=x.indrelid JOIN pg_class i ON i.oid=x.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname IN (""" + schema_list + """)
+          ), trg AS (
+            SELECT n.nspname,c.relname,t.tgname,t.tgenabled,pg_get_triggerdef(t.oid,true) AS def
+            FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname IN (""" + schema_list + """) AND NOT t.tgisinternal
+          ), pol AS (
+            SELECT schemaname,tablename,policyname,permissive,roles,cmd,qual,with_check
+            FROM pg_policies WHERE schemaname IN (""" + schema_list + """)
+          ), acl AS (
+            SELECT n.nspname,c.relname,pg_get_userbyid(a.grantor) AS grantor,
+                   CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS grantee,a.privilege_type,a.is_grantable
+            FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            CROSS JOIN LATERAL aclexplode(coalesce(c.relacl,acldefault(CASE WHEN c.relkind='S' THEN 's'::"char" ELSE 'r'::"char" END,c.relowner))) a
+            WHERE n.nspname IN (""" + schema_list + """) AND c.relkind IN ('r','p','v','m','S')
+          ), funcs AS (
+            SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid) AS args,
+                   p.prosecdef,pg_get_userbyid(p.proowner) AS owner,pg_get_functiondef(p.oid) AS def
+            FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname IN (""" + schema_list + """) AND p.prokind IN ('f','p')
+          )
+          SELECT jsonb_build_object(
+           'relations',(SELECT coalesce(jsonb_agg(to_jsonb(rel) ORDER BY schema_name,relname),'[]') FROM rel),
+           'columns',(SELECT coalesce(jsonb_agg(to_jsonb(cols) ORDER BY nspname,relname,attnum),'[]') FROM cols),
+           'constraints',(SELECT coalesce(jsonb_agg(to_jsonb(cons) ORDER BY nspname,relname,conname),'[]') FROM cons),
+           'indexes',(SELECT coalesce(jsonb_agg(to_jsonb(idx) ORDER BY nspname,relname,idxname),'[]') FROM idx),
+           'triggers',(SELECT coalesce(jsonb_agg(to_jsonb(trg) ORDER BY nspname,relname,tgname),'[]') FROM trg),
+           'policies',(SELECT coalesce(jsonb_agg(to_jsonb(pol) ORDER BY schemaname,tablename,policyname),'[]') FROM pol),
+           'acl',(SELECT coalesce(jsonb_agg(to_jsonb(acl) ORDER BY nspname,relname,grantor,grantee,privilege_type),'[]') FROM acl),
+           'functions',(SELECT coalesce(jsonb_agg(to_jsonb(funcs) ORDER BY nspname,proname,args),'[]') FROM funcs)
+          )
+          """
+
+          with tempfile.TemporaryDirectory(prefix='p011-private-',dir=os.environ['RUNNER_TEMP']) as temp:
+              log_path = os.path.join(temp,'private-diagnostics')
+              try:
+                  raw = os.environ.pop('SOURCE_DATABASE_URL','')
+                  if not raw:
+                      raise RuntimeError('missing_DATABASE_URL')
+                  uri = urlsplit(raw)
+                  host = uri.hostname or ''
+                  user = unquote(uri.username or '')
+                  db = unquote(uri.path.lstrip('/'))
+                  port = uri.port or 5432
+                  valid = (host == 'db.'+REF+'.supabase.co' and user in ('postgres','postgres.'+REF)) or (
+                      host.endswith('.pooler.supabase.com') and user == 'postgres.'+REF)
+                  if not valid or db!='postgres' or port not in (5432,6543) or not uri.password:
+                      raise RuntimeError('source_identity_not_confirmed')
+                  # Use the session pooler port for exported snapshots, never transaction pooling.
+                  source_port = 5432
+                  params = dict(host=host,port=source_port,user=user,password=unquote(uri.password),dbname=db,
+                                sslmode='require',connect_timeout=15,options='-c default_transaction_read_only=on')
+                  pg_env = dict(PGHOST=host,PGPORT=str(source_port),PGUSER=user,PGPASSWORD=params['password'],
+                                PGDATABASE=db,PGSSLMODE='require',PGCONNECT_TIMEOUT='15',
+                                PGOPTIONS='-c default_transaction_read_only=on')
+                  del raw, uri
+                  source_manifest = {}
+                  phase = 'read_only_snapshot'
+                  with psycopg.connect(**params,autocommit=True) as src:
+                      src.execute('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+                      src.execute("SET LOCAL TIME ZONE 'UTC'")
+                      src.execute("SET LOCAL DateStyle TO 'ISO, MDY'")
+                      src.execute("SET LOCAL bytea_output TO 'hex'")
+                      src.execute("SET LOCAL search_path TO pg_catalog")
+                      identity=src.execute("SELECT current_database(),current_setting('server_version_num')::int,current_setting('transaction_read_only')").fetchone()
+                      if identity[0]!='postgres' or identity[1]//10000!=17 or identity[2]!='on':
+                          raise RuntimeError('source_read_only_or_version_failed')
+                      snap,point=src.execute('SELECT pg_export_snapshot(),transaction_timestamp()').fetchone()
+                      tables=src.execute("SELECT n.nspname,c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=ANY(%s) AND c.relkind IN ('r','p') ORDER BY 1,2",(list(SCHEMAS),)).fetchall()
+                      if not tables or ('public','source_record_versions') not in tables or ('auth','users') not in tables:
+                          raise RuntimeError('source_manifest_incomplete')
+                      roles=src.execute("SELECT rolname,rolbypassrls FROM pg_roles WHERE rolname NOT LIKE 'pg_%' AND rolname<>'postgres' ORDER BY 1").fetchall()
+                      for schema,table in tables:
+                          source_manifest[(schema,table)]=src.execute(table_query(schema,table)).fetchone()[0]
+                      source_catalog=src.execute(catalog_query).fetchone()[0]
+                      source_guard=src.execute("SELECT evtenabled,evttags FROM pg_event_trigger WHERE evtname='p0_protect_new_tables'").fetchone()
+                      if not source_guard or source_guard[0]!='O':
+                          raise RuntimeError('source_guard_missing')
+                      # Do not export Vault secrets or operational credentials. Separate recovery required.
+                      storage_count=source_manifest[('storage','objects')][0]
+                      phase='encrypted_dump'
+                      dump_path=os.path.join(temp,'application-auth-storage.dump.gpg')
+                      key_path=os.path.join(temp,'ephemeral-key')
+                      with open(key_path,'w') as f:
+                          f.write(secrets.token_hex(48)+'\n')
+                      env=os.environ.copy()
+                      env.update(pg_env)
+                      dump_cmd=['docker','run','--rm','--network','bridge']
+                      for var in pg_env: dump_cmd+=['-e',var]
+                      dump_cmd += [IMAGE,'pg_dump','--format=custom','--compress=6','--snapshot='+snap,'--no-publications','--no-subscriptions']
+                      for schema in SCHEMAS: dump_cmd+=['--schema='+schema]
+                      with open(log_path,'ab') as log:
+                          dump=subprocess.Popen(dump_cmd,env=env,stdout=subprocess.PIPE,stderr=log)
+                          enc=subprocess.Popen(['gpg','--batch','--yes','--pinentry-mode','loopback','--passphrase-file',key_path,'--cipher-algo','AES256','--symmetric','--output',dump_path],stdin=dump.stdout,stdout=log,stderr=log)
+                          dump.stdout.close()
+                          enc_rc=enc.wait()
+                          dump_rc=dump.wait()
+                          if enc_rc or dump_rc or not os.path.getsize(dump_path):
+                              raise RuntimeError('encrypted_dump_failed')
+                      src.execute('ROLLBACK')
+                  # Never pass the source connection or its environment to the restore process.
+                  del params,pg_env,env
+                  print('PASS: consistent read-only source snapshot; encrypted archive bytes:',os.path.getsize(dump_path))
+                  phase='isolated_target'
+                  with open(log_path,'ab') as log:
+                      run(['docker','run','-d','--network','none','--log-driver','none','--name',NAME,
+                           '-e','POSTGRES_HOST_AUTH_METHOD=trust','-e','POSTGRES_DB='+TARGET,IMAGE],log=log)
+                      mode=run(['docker','inspect','--format','{{.HostConfig.NetworkMode}}',NAME],log=log).decode().strip()
+                      if mode!='none': raise RuntimeError('isolation_failed')
+                      for _ in range(60):
+                          ready=subprocess.run(['docker','exec',NAME,'pg_isready','-U','postgres','-d',TARGET],stdout=subprocess.DEVNULL,stderr=log)
+                          if ready.returncode==0: break
+                          time.sleep(1)
+                      else: raise RuntimeError('isolated_target_not_ready')
+                      if target_sql('SELECT current_database(), current_user;',log)!=TARGET+'|postgres':
+                          raise RuntimeError('target_identity_failed')
+                      target_sql("CREATE SCHEMA extensions; CREATE EXTENSION pgcrypto WITH SCHEMA extensions; CREATE EXTENSION \"uuid-ossp\" WITH SCHEMA extensions; CREATE EXTENSION pg_stat_statements WITH SCHEMA extensions;",log)
+                      for role,bypass in roles:
+                          stmt='CREATE ROLE '+sql.Identifier(role).as_string()+' NOLOGIN NOSUPERUSER '+('BYPASSRLS' if bypass else 'NOBYPASSRLS')+';'
+                          target_sql(stmt,log)
+                      # Remove only the empty default schema of the isolated target.
+                      # The dump includes the source public schema definition.
+                      target_sql('DROP SCHEMA public;',log)
+                      phase='restore'
+                      dec=subprocess.Popen(['gpg','--batch','--yes','--pinentry-mode','loopback','--passphrase-file',key_path,'--decrypt',dump_path],stdout=subprocess.PIPE,stderr=log)
+                      restore=subprocess.Popen(['docker','exec','-i',NAME,'pg_restore','--exit-on-error','--single-transaction','-U','postgres','-d',TARGET],stdin=dec.stdout,stdout=log,stderr=log)
+                      dec.stdout.close()
+                      restore_rc=restore.wait(); dec_rc=dec.wait()
+                      if restore_rc or dec_rc: raise RuntimeError('restore_failed')
+                      phase='verify'
+                      for (schema,table),expected in source_manifest.items():
+                          actual=json.loads(target_sql(table_query(schema,table)+';',log))
+                          if actual!=expected:
+                              raise RuntimeError('row_count_or_content_mismatch')
+                      print('PASS: restored tables with exact counts and content digests:',len(source_manifest))
+                      actual_catalog=json.loads(target_sql(catalog_query+';',log))
+                      differences=[k for k in source_catalog if source_catalog[k]!=actual_catalog.get(k)]
+                      if differences:
+                          print('Catalog mismatch categories:',','.join(differences))
+                          if 'columns' in differences:
+                              source_cols={(x['nspname'],x['relname'],x['attname']):x for x in source_catalog['columns']}
+                              target_cols={(x['nspname'],x['relname'],x['attname']):x for x in actual_catalog['columns']}
+                              mismatches=[k for k in sorted(set(source_cols)|set(target_cols)) if source_cols.get(k)!=target_cols.get(k)]
+                              print('Column mismatch count:',len(mismatches))
+                              for k in mismatches[:8]:
+                                  a,b=source_cols.get(k,{}),target_cols.get(k,{})
+                                  print('Column metadata mismatch:', '.'.join(k), ','.join(sorted(x for x in set(a)|set(b) if a.get(x)!=b.get(x))))
+                          raise RuntimeError('catalog_mismatch')
+                      # The source event trigger is database-wide, not a schema-filtered dump object.
+                      target_sql("CREATE EVENT TRIGGER p0_protect_new_tables ON ddl_command_end WHEN TAG IN ('CREATE TABLE','CREATE TABLE AS','SELECT INTO','ALTER TABLE') EXECUTE FUNCTION public.p0_protect_new_tables();",log)
+                      if target_sql("SELECT evtenabled FROM pg_event_trigger WHERE evtname='p0_protect_new_tables';",log)!='O':
+                          raise RuntimeError('restored_guard_missing')
+                      target_sql("BEGIN; CREATE TABLE public.p011_acl_probe(id int); DO $$ BEGIN IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.p011_acl_probe'::regclass) OR has_table_privilege('anon','public.p011_acl_probe','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN') THEN RAISE EXCEPTION 'ACL regression'; END IF; END $$; ROLLBACK;",log)
+                      sequence_ok=target_sql("SELECT last_value >= (SELECT coalesce(max(record_id),0) FROM public.source_records) FROM public.source_records_record_id_seq;",log)
+                      if sequence_ok!='t': raise RuntimeError('sequence_behind')
+                  rto=(time.monotonic()-started)/60
+                  rpo=(utc()-point).total_seconds()/3600
+                  print('PASS: restored tables with exact counts and content digests:',len(source_manifest))
+                  print('PASS: application catalog, RLS, triggers, ACL and sequence checks')
+                  print('Storage object count at snapshot:',storage_count)
+                  print('Recovery point UTC:',point.isoformat())
+                  print('Drill RPO hours:',round(rpo,3),'RTO minutes:',round(rto,2))
+                  if rpo>24 or rto>240: raise RuntimeError('RPO_RTO_exceeded')
+                  print('PARTIAL P0-11: ephemeral database recovery only; no durable retained backup, Vault, managed service settings, role memberships or production routing verified.')
+              except Exception as exc:
+                  code=getattr(exc,'sqlstate',None)
+                  reason=str(exc) if isinstance(exc,RuntimeError) and re.fullmatch(r'[A-Za-z0-9_]+',str(exc)) else type(exc).__name__
+                  print('FAIL phase:',phase,'reason:',reason,'SQLSTATE:',code or '-','diagnostic:',safe_error(log_path))
+                  raise SystemExit(1)
+              finally:
+                  subprocess.run(['docker','rm','-f','-v',NAME],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)
+          PY
