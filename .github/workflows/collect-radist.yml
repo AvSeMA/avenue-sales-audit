@@ -23,7 +23,7 @@ jobs:
     env:
       RADIST_API_KEY: ${{ secrets.RADIST_API_KEY }}
       RADIST_COMPANY_ID: ${{ vars.RADIST_COMPANY_ID || secrets.RADIST_COMPANY_ID }}
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      DATABASE_URL: ${{ secrets.RADIST_DATABASE_URL }}
       RADIST_MAP_ONLY: ${{ inputs.map_only }}
       RADIST_CONNECTION_IDS: "81082,87228,76759"
       RADIST_START_DATE: "2026-11-01"
@@ -49,6 +49,8 @@ jobs:
               raise SystemExit("Missing GitHub Actions secret/variable(s): " + ", ".join(missing))
           print("Required RADIST and database configuration is present.")
           PY
+      - name: Verify restricted database identity
+        run: python scripts/verify_collector_role.py avenue_radist
       - name: Check RADIST API key access
         if: ${{ inputs.map_only != true }}
         run: |
