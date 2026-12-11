@@ -53,7 +53,7 @@ export function DashboardNavigation({ active, onSelect }: { active: SectionId; o
   </aside>;
 }
 
-export function SectionScreen({ id }: { id: Exclude<SectionId, "sales"> }) {
+export function SectionScreen({ id, demo = false }: { id: Exclude<SectionId, "sales">; demo?: boolean }) {
   const section = sectionById(id);
   const [mode, setMode] = useState<"cohort" | "activity">("cohort");
   const approvedInbound = id === "inbound";
@@ -67,23 +67,25 @@ export function SectionScreen({ id }: { id: Exclude<SectionId, "sales"> }) {
 
     <div className={`notice ${approvedInbound ? "notice-blue" : "notice-amber"}`}>
       <span className="notice-icon">i</span>
-      <div><strong>{approvedInbound ? "Матрица раздела согласована" : "Предварительный макет раздела"}</strong>
-        <p>{approvedInbound
-          ? "Сейчас подготовлена только визуальная структура. Источники и расчёты подключаются отдельным этапом."
-          : "Состав показателей и правила будут уточнены в отдельной матрице. Числовые данные не подставляются."}</p>
+      <div><strong>{demo ? "Демонстрационные данные" : approvedInbound ? "Матрица раздела согласована" : "Предварительный макет раздела"}</strong>
+        <p>{demo
+          ? "Синтетический пример для презентации. Цифры не получены из amoCRM и не используются в аналитике."
+          : approvedInbound
+            ? "Сейчас подготовлена только визуальная структура. Источники и расчёты подключаются отдельным этапом."
+            : "Состав показателей и правила будут уточнены в отдельной матрице. Числовые данные не подставляются."}</p>
       </div>
     </div>
 
     <div className="filter-bar card">
-      <label>Период<input type="text" value="Выберите период" readOnly /></label>
-      <label>Менеджер<input type="text" value="Все сотрудники" readOnly /></label>
+      <label>Период<input type="text" value={demo ? "Последние 30 дней · демо" : "Выберите период"} readOnly /></label>
+      <label>Менеджер<input type="text" value={demo ? "Все сотрудники · демо" : "Все сотрудники"} readOnly /></label>
       {approvedInbound && <div className="mode-switch" aria-label="Режим отчёта">
         <button className={mode === "cohort" ? "selected" : ""} onClick={() => setMode("cohort")}>Когорта</button>
         <button className={mode === "activity" ? "selected" : ""} onClick={() => setMode("activity")}>Активность</button>
       </div>}
     </div>
 
-    {approvedInbound ? <>
+    {approvedInbound ? demo ? <DemoInbound mode={mode} stages={stages} /> : <>
       <div className="section-title-row"><div><h2>Путь обращения</h2><p>{mode === "cohort" ? "Группировка по дате первого обращения" : "Группировка по дате каждого достижения этапа"}</p></div><span className="mode-chip">{mode === "cohort" ? "КОГОРТНЫЙ РЕЖИМ" : "РЕЖИМ АКТИВНОСТИ"}</span></div>
       <section className="funnel-grid">{stages.map((stage, index) => <article className="funnel-stage card" key={stage}>
         <span className="stage-index">0{index + 1}</span><div className="skeleton-value" /><h3>{stage}</h3>
@@ -108,6 +110,67 @@ export function SectionScreen({ id }: { id: Exclude<SectionId, "sales"> }) {
   </div>;
 }
 
+function DemoInbound({ mode, stages }: { mode: "cohort" | "activity"; stages: string[] }) {
+  const counts = mode === "cohort" ? [1284, 742, 516, 328, 301, 276] : [1610, 922, 642, 407, 372, 341];
+  const conversions = counts.map((count, index) => index ? count / counts[index - 1] * 100 : 100);
+  const conversionRows = [
+    ["Обращение → целевая сделка", 57.8, "bg-sky-500"],
+    ["Целевая сделка → КП", 69.5, "bg-cyan-500"],
+    ["КП → запись", 63.6, "bg-indigo-500"],
+    ["Запись → состоялась", 91.8, "bg-violet-500"],
+    ["Состоялась → успех", 91.7, "bg-emerald-500"]
+  ] as const;
+  const weekly = mode === "cohort" ? [38, 48, 55, 62, 57, 72] : [44, 53, 61, 70, 65, 81];
+  const sources = [
+    ["Телефон", "482", "37,5%", "#1687d9"],
+    ["Сайт", "321", "25,0%", "#22b8cf"],
+    ["Авито", "276", "21,5%", "#7c5ce7"],
+    ["Мессенджеры и соцсети", "205", "16,0%", "#34b27b"]
+  ];
+  return <>
+    <div className="section-title-row"><div><h2>Путь обращения</h2><p>{mode === "cohort" ? "По дате первого обращения · пример за последние 30 дней" : "По дате каждого достижения этапа · пример за последние 30 дней"}</p></div><span className="mode-chip">{mode === "cohort" ? "КОГОРТНЫЙ РЕЖИМ" : "РЕЖИМ АКТИВНОСТИ"}</span></div>
+    <section className="funnel-grid">{stages.map((stage, index) => <article className="funnel-stage card" key={stage}>
+      <span className="stage-index">0{index + 1} · {index ? conversions[index].toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + "% от предыдущего" : "100%"}</span>
+      <strong className="mt-4 block text-2xl font-semibold tracking-tight text-slate-900">{counts[index].toLocaleString("ru-RU")}</strong>
+      <h3>{stage}</h3>
+      <div className="h-1.5 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-sky-500" style={{ width: (index ? conversions[index] : 100) + "%" }} /></div>
+      {index < stages.length - 1 && <span className="funnel-arrow" aria-hidden="true">›</span>}
+    </article>)}</section>
+
+    <section className="screen-grid two-cols">
+      <article className="card panel-card"><div><h2>Конверсия между этапами</h2><p>Доля переходов от предыдущего этапа</p></div>
+        <div className="mt-6 space-y-4">{conversionRows.map(([label, value, color]) => <div key={label}>
+          <div className="mb-1.5 flex justify-between gap-3 text-xs"><span className="text-slate-600">{label}</span><strong>{value.toLocaleString("ru-RU")}%</strong></div>
+          <div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full ${color}`} style={{ width: value + "%" }} /></div>
+        </div>)}</div><span className="placeholder-caption">Вымышленный пример</span>
+      </article>
+      <article className="card panel-card"><div><h2>Динамика обращений</h2><p>По неделям · {mode === "cohort" ? "по первому обращению" : "по дате события"}</p></div>
+        <div className="mt-6 flex h-36 items-end gap-3 border-b border-slate-200 px-2">{weekly.map((height, index) => <div className="flex h-full flex-1 flex-col justify-end" key={index}><span className="mb-1 text-center text-[10px] text-slate-500">{height * 18}</span><div className="rounded-t-md bg-gradient-to-t from-sky-600 to-cyan-400" style={{ height: height + "%" }} /></div>)}</div>
+        <div className="mt-2 flex justify-between text-[10px] text-slate-400"><span>Нед. 1</span><span>Нед. 2</span><span>Нед. 3</span><span>Нед. 4</span><span>Нед. 5</span><span>Нед. 6</span></div>
+      </article>
+      <article className="card panel-card"><div><h2>Источники обращений</h2><p>Доля от всех обращений в демо-выборке</p></div>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-8">
+          <div className="grid h-36 w-36 place-items-center rounded-full" style={{ background: "conic-gradient(#1687d9 0 37.5%, #22b8cf 37.5% 62.5%, #7c5ce7 62.5% 84%, #34b27b 84% 100%)" }}><div className="grid h-24 w-24 place-items-center rounded-full bg-white text-center"><div><strong className="block text-lg">1 284</strong><span className="text-[10px] text-slate-500">обращения</span></div></div></div>
+          <div className="space-y-3">{sources.map(([name, count, share, color]) => <div className="flex items-center gap-2 text-xs" key={name}><span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: color }} /><span className="min-w-32 text-slate-600">{name}</span><strong>{share}</strong><span className="text-slate-400">{count}</span></div>)}</div>
+        </div>
+      </article>
+      <article className="card panel-card"><div><h2>Скорость реакции и потери</h2><p>SLA первого ответа и завершённые без продажи обращения</p></div>
+        <div className="mt-5 grid grid-cols-2 gap-3">
+          <DemoStat label="Медиана первого ответа" value="4 мин 12 сек" accent="sky" />
+          <DemoStat label="Ответили до 5 минут" value="82,4%" accent="emerald" />
+          <DemoStat label="Пропущенные обращения" value="173" accent="amber" />
+          <DemoStat label="Не перешли в целевую сделку" value="542" accent="rose" />
+        </div>
+        <div className="mt-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">Основной источник обращений — телефон; максимальная потеря — до создания целевой сделки.</div>
+      </article>
+    </section>
+  </>;
+}
+
+function DemoStat({ label, value, accent }: { label: string; value: string; accent: string }) {
+  const colors: Record<string, string> = { sky: "border-sky-200 bg-sky-50 text-sky-800", emerald: "border-emerald-200 bg-emerald-50 text-emerald-800", amber: "border-amber-200 bg-amber-50 text-amber-800", rose: "border-rose-200 bg-rose-50 text-rose-800" };
+  return <div className={`rounded-lg border p-3 ${colors[accent] || colors.sky}`}><span className="block text-[10px]">{label}</span><strong className="mt-1 block text-lg">{value}</strong></div>;
+}
 function Panel({ title, subtitle, kind }: { title: string; subtitle: string; kind: string }) {
   return <article className="card panel-card"><div><h2>{title}</h2><p>{subtitle}</p></div><div className={`visual-placeholder ${kind}`} aria-hidden="true">
     {kind === "table" ? <><div className="placeholder-row header" /><div className="placeholder-row" /><div className="placeholder-row" /><div className="placeholder-row" /></>

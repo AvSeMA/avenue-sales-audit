@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { Card, Metric, Text } from "@tremor/react";
+import { DEMO_SALES_DATA, DEMO_SALES_DETAILS } from "@/lib/demo-data";
 
 type Row = Record<string, unknown>;
 type Choice = { id: string; label: string };
@@ -14,7 +15,7 @@ type DashboardData = {
   source_event_count: number;
   metrics_available: boolean;
   filters: Record<string, string>;
-  metrics: Record<string, number | null> | null;
+  metrics: Record<string, number | boolean | null> | null;
   events: Row[];
   daily: Row[];
   services: Row[];
@@ -49,7 +50,7 @@ function metricLabel(id: string) {
   } as Record<string, string>)[id] || id;
 }
 
-export default function Dashboard() {
+export default function Dashboard({ demo }: { demo: boolean }) {
   const [filters, setFilters] = useState({ date_from: startDate(), date_to: todayInSamara(), event_type: "won", manager_id: "", primary_service_id: "", additional_service_id: "", service_direction_id: "", premises_type_id: "", source_id: "", sales_direction: "" });
   const [data, setData] = useState<DashboardData | null>(null);
   const [error, setError] = useState("");
@@ -71,9 +72,23 @@ export default function Dashboard() {
     finally { setLoading(false); }
   }
 
-  useEffect(() => { void load(); }, [query]);
+  useEffect(() => {
+    if (demo) {
+      setError("");
+      setData(DEMO_SALES_DATA);
+      setLoading(false);
+      return;
+    }
+    void load();
+  }, [query, demo]);
 
   async function openDetails() {
+    if (demo) {
+      setDetailRows(DEMO_SALES_DETAILS);
+      setDetailCount(DEMO_SALES_DETAILS.length);
+      setDetailOpen(true);
+      return;
+    }
     const response = await fetch(`/api/details?${query}`, { cache: "no-store" });
     if (!response.ok) { setError("Не удалось загрузить список сделок"); return; }
     const payload = await response.json();
@@ -102,21 +117,21 @@ export default function Dashboard() {
   return <main className="mx-auto max-w-[1440px] space-y-6 px-5 py-8 md:px-8">
     <header className="flex flex-wrap items-end justify-between gap-3">
       <div><p className="text-xs font-semibold tracking-[0.18em] text-sky-700">AVENUE SALES AUDIT</p><h1 className="mt-1 text-3xl font-semibold tracking-tight">Продажи</h1><p className="muted mt-1 text-sm">Успешно реализованные сделки · Europe/Samara</p></div>
-      <div className="text-right text-xs muted"><div>Обновлено: {data?.last_successful_refresh_at ? new Date(data.last_successful_refresh_at).toLocaleString("ru-RU", { timeZone: "Europe/Samara" }) : "нет подтверждённой публикации"}</div><div className="mt-1">Версия данных: {data?.published_version ?? "—"}</div></div>
+      <div className="text-right text-xs muted"><div>Обновлено: {demo ? "Демонстрационный набор · вымышленные значения" : data?.last_successful_refresh_at ? new Date(data.last_successful_refresh_at).toLocaleString("ru-RU", { timeZone: "Europe/Samara" }) : "нет подтверждённой публикации"}</div><div className="mt-1">Версия данных: {demo ? "DEMO" : data?.published_version ?? "—"}</div></div>
     </header>
 
     <form key={query} onSubmit={apply} className="card grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5">
-      <label className="text-xs font-medium text-slate-600">С даты<input className="control mt-1 w-full text-sm" type="date" name="date_from" defaultValue={filters.date_from} /></label>
-      <label className="text-xs font-medium text-slate-600">По дату<input className="control mt-1 w-full text-sm" type="date" name="date_to" defaultValue={filters.date_to} /></label>
-      <label className="text-xs font-medium text-slate-600">Событие<select className="control mt-1 w-full text-sm" name="event_type" defaultValue={filters.event_type}>{optionList("event_types").map((choice)=><option key={choice.id} value={choice.id}>{choice.label}</option>)}</select></label>
-      <Filter label="Менеджер" name="manager_id" values={optionList("managers")} selected={filters.manager_id} />
-      <Filter label="Основная услуга" name="primary_service_id" values={optionList("primary_services")} selected={filters.primary_service_id} />
-      <Filter label="Дополнительная услуга" name="additional_service_id" values={optionList("additional_services")} selected={filters.additional_service_id} />
-      <Filter label="Направление услуг" name="service_direction_id" values={optionList("service_directions")} selected={filters.service_direction_id} />
-      <Filter label="Тип помещения" name="premises_type_id" values={optionList("premises_types")} selected={filters.premises_type_id} />
-      <Filter label="Источник клиента" name="source_id" values={optionList("sources")} selected={filters.source_id} />
-      <Filter label="Входящая / исходящая" name="sales_direction" values={optionList("sales_directions")} selected={filters.sales_direction} />
-      <div className="flex items-end gap-2 sm:col-span-2 lg:col-span-5"><button className="rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white">Применить</button><button type="button" onClick={reset} className="control text-sm">Сбросить фильтры</button></div>
+      <label className="text-xs font-medium text-slate-600">С даты<input className="control mt-1 w-full text-sm" type="date" name="date_from" defaultValue={filters.date_from} disabled={demo} /></label>
+      <label className="text-xs font-medium text-slate-600">По дату<input className="control mt-1 w-full text-sm" type="date" name="date_to" defaultValue={filters.date_to} disabled={demo} /></label>
+      <label className="text-xs font-medium text-slate-600">Событие<select className="control mt-1 w-full text-sm" name="event_type" defaultValue={filters.event_type} disabled={demo}>{optionList("event_types").map((choice)=><option key={choice.id} value={choice.id}>{choice.label}</option>)}</select></label>
+      <Filter label="Менеджер" name="manager_id" values={optionList("managers")} selected={filters.manager_id} disabled={demo} />
+      <Filter label="Основная услуга" name="primary_service_id" values={optionList("primary_services")} selected={filters.primary_service_id} disabled={demo} />
+      <Filter label="Дополнительная услуга" name="additional_service_id" values={optionList("additional_services")} selected={filters.additional_service_id} disabled={demo} />
+      <Filter label="Направление услуг" name="service_direction_id" values={optionList("service_directions")} selected={filters.service_direction_id} disabled={demo} />
+      <Filter label="Тип помещения" name="premises_type_id" values={optionList("premises_types")} selected={filters.premises_type_id} disabled={demo} />
+      <Filter label="Источник клиента" name="source_id" values={optionList("sources")} selected={filters.source_id} disabled={demo} />
+      <Filter label="Входящая / исходящая" name="sales_direction" values={optionList("sales_directions")} selected={filters.sales_direction} disabled={demo} />
+      <div className="flex items-end gap-2 sm:col-span-2 lg:col-span-5"><button disabled={demo} className="rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50">Применить</button><button type="button" disabled={demo} onClick={reset} className="control text-sm disabled:cursor-not-allowed disabled:opacity-50">Сбросить фильтры</button></div>
     </form>
 
     {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error}</div>}
@@ -153,8 +168,8 @@ export default function Dashboard() {
   </main>;
 }
 
-function Filter({ label, name, values, selected }: { label: string; name: string; values: Choice[]; selected: string }) {
-  return <label className="text-xs font-medium text-slate-600">{label}<select className="control mt-1 w-full text-sm" name={name} defaultValue={selected}><option value="">Все значения</option>{values.map((choice)=><option key={choice.id} value={choice.id}>{choice.label}</option>)}</select></label>;
+function Filter({ label, name, values, selected, disabled = false }: { label: string; name: string; values: Choice[]; selected: string; disabled?: boolean }) {
+  return <label className="text-xs font-medium text-slate-600">{label}<select disabled={disabled} className="control mt-1 w-full text-sm disabled:cursor-not-allowed disabled:opacity-60" name={name} defaultValue={selected}><option value="">Все значения</option>{values.map((choice)=><option key={choice.id} value={choice.id}>{choice.label}</option>)}</select></label>;
 }
 
 function Empty({ message }: { message: string }) { return <div className="muted grid min-h-24 place-items-center text-center text-sm">{message}</div>; }
