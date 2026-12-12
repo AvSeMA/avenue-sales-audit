@@ -14,7 +14,7 @@ from .api import AmoCRMClient
 from .date_scope import (created_on_or_after, created_timestamp, start_timestamp,
                          CONTACT_BASE_START, ANALYTICS_START, minimal_contact,
                          HISTORICAL_BUSINESS_RESOURCES)
-from .storage import PostgresStore
+from .storage import PostgresStore, CapacityStop
 
 OVERLAP_SECONDS = 300
 DEFAULT_START_DATE = ANALYTICS_START
@@ -498,6 +498,9 @@ async def run(mode: str, env: dict[str, str] | None = None,
                     raise ValueError("Unsupported resume stage")
                 else:
                     results = await collect_all(api, store, effective_mode, cutoff)
+        except CapacityStop as exc:
+            store.finish_run(run_id, "partial", 0, {"reason": str(exc)})
+            raise
         except CollectionIncomplete as exc:
             store.finish_run(run_id, "partial", 0, {"reason": str(exc)})
             raise
