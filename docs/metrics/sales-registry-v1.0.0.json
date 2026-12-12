@@ -1,0 +1,376 @@
+{
+  "namespace": "sales",
+  "version": "1.0.0",
+  "approval_status": "approved",
+  "approved_at": "2026-12-12",
+  "source": "Avenue audit 05-math-and-dashboards.md; sales_dashboard.py; isolated SQL/Python reference",
+  "rules": {
+    "timezone": "Europe/Samara",
+    "coverage_start": "2026-01-01",
+    "pipeline_id": "379278",
+    "period": "half-open",
+    "budget": "current CRM budget, not cash revenue",
+    "event_grain": "first attainment per deal/event type",
+    "manager": "historical owner at attainment",
+    "missing": "unknown is not zero; zero denominator returns null",
+    "comparison": "preceding equal-duration period",
+    "inferred_stage": "If successful realization proves missing preceding booking/completion, use proving event date and owner, flag inferred; never infer booking for cancellation.",
+    "stage_mapping": {
+      "booked": "13028574",
+      "completed": "68906790",
+      "won": "142",
+      "lost": "143"
+    },
+    "cancellation": "First transition to lost after an actual booking and before actual completion; rescheduling alone is not cancellation; at most once per deal. Ambiguous event order is unresolved.",
+    "additional_services": "Normalize text against a controlled service dictionary; count unique service types per deal once; unknown text is unclassified, not absence.",
+    "additional_amount": "Only documented service line amount; never infer from total deal budget; missing amount is unavailable.",
+    "coverage": "No complete coverage from 2026-01-01 until independent source reconciliation; mark incomplete periods."
+  },
+  "metrics": [
+    {
+      "id": 1,
+      "name": "Количество новых сделок",
+      "formula": "count_unique(created)",
+      "unit": "deals",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 2,
+      "name": "Сумма бюджетов новых сделок",
+      "formula": "sum_known_budget(created)",
+      "unit": "RUB",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 3,
+      "name": "Количество записанных уборок",
+      "formula": "count_unique(booked)",
+      "unit": "deals",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 4,
+      "name": "Сумма бюджетов записанных уборок",
+      "formula": "sum_known_budget(booked)",
+      "unit": "RUB",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 5,
+      "name": "Средний чек записанных уборок",
+      "formula": "sum_known_budget(booked) / count_known_budget(booked)",
+      "unit": "RUB/deal",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 6,
+      "name": "Количество состоявшихся уборок",
+      "formula": "count_unique(completed)",
+      "unit": "deals",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 7,
+      "name": "Сумма бюджетов состоявшихся уборок",
+      "formula": "sum_known_budget(completed)",
+      "unit": "RUB",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 8,
+      "name": "Средний чек состоявшихся уборок",
+      "formula": "sum_known_budget(completed) / count_known_budget(completed)",
+      "unit": "RUB/deal",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 9,
+      "name": "Количество успешно реализованных сделок",
+      "formula": "count_unique(won)",
+      "unit": "deals",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 10,
+      "name": "Сумма бюджетов успешно реализованных сделок",
+      "formula": "sum_known_budget(won)",
+      "unit": "RUB",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 11,
+      "name": "Средний чек успешно реализованных сделок",
+      "formula": "sum_known_budget(won) / count_known_budget(won)",
+      "unit": "RUB/deal",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 12,
+      "name": "Количество проигранных сделок",
+      "formula": "count_unique(lost)",
+      "unit": "deals",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 13,
+      "name": "Сумма бюджетов проигранных сделок",
+      "formula": "sum_known_budget(lost)",
+      "unit": "RUB",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 14,
+      "name": "Количество отменённых уборок",
+      "formula": "count_unique(first_lost_after_actual_booking_before_actual_completion)",
+      "unit": "deals",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending",
+      "data_dependency": "verified chronological booking/loss/completion history"
+    },
+    {
+      "id": 15,
+      "name": "Сумма бюджетов отменённых уборок",
+      "formula": "sum_known_current_budget(first_lost_after_actual_booking_before_actual_completion)",
+      "unit": "RUB",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending",
+      "data_dependency": "verified chronological booking/loss/completion history"
+    },
+    {
+      "id": 16,
+      "name": "Количество продаж основной услуги по видам",
+      "formula": "count_unique(won grouped by primary_service)",
+      "unit": "deals",
+      "status": "approved",
+      "grouped": true,
+      "production_validation": "pending"
+    },
+    {
+      "id": 17,
+      "name": "Сумма продаж основной услуги по видам",
+      "formula": "sum_known_budget(won grouped by primary_service)",
+      "unit": "RUB",
+      "status": "approved",
+      "grouped": true,
+      "production_validation": "pending"
+    },
+    {
+      "id": 18,
+      "name": "Средний чек основной услуги по видам",
+      "formula": "group_budget / group_known_budget_count",
+      "unit": "RUB/deal",
+      "status": "approved",
+      "grouped": true,
+      "production_validation": "pending"
+    },
+    {
+      "id": 19,
+      "name": "Доля услуги в количестве продаж",
+      "formula": "100 * group_deal_count / all_won_deal_count",
+      "unit": "percent",
+      "status": "approved",
+      "grouped": true,
+      "production_validation": "pending"
+    },
+    {
+      "id": 20,
+      "name": "Доля услуги в сумме продаж",
+      "formula": "100 * group_budget / all_won_budget",
+      "unit": "percent",
+      "status": "approved",
+      "grouped": true,
+      "production_validation": "pending"
+    },
+    {
+      "id": 21,
+      "name": "Общая площадь проданных уборок",
+      "formula": "sum_known_area(won)",
+      "unit": "m2",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 22,
+      "name": "Средняя площадь проданной уборки",
+      "formula": "sum_known_area(won) / count_known_area(won)",
+      "unit": "m2/deal",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 23,
+      "name": "Средняя стоимость квадратного метра",
+      "formula": "sum_budget(won with positive area and known budget) / sum_area(same deals)",
+      "unit": "RUB/m2",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 24,
+      "name": "Количество сделок с дополнительными услугами",
+      "formula": "count_unique(won with classified additional service)",
+      "unit": "deals",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending",
+      "data_dependency": "verified text classification and historical service composition"
+    },
+    {
+      "id": 25,
+      "name": "Количество проданных дополнительных услуг",
+      "formula": "count_distinct(deal_id, additional_service_id)",
+      "unit": "deal-service pairs",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending",
+      "data_dependency": "verified text classification and historical service composition"
+    },
+    {
+      "id": 26,
+      "name": "Количество продаж каждой дополнительной услуги",
+      "formula": "count_distinct(deal_id) grouped by additional_service_id",
+      "unit": "deals",
+      "status": "approved",
+      "grouped": true,
+      "production_validation": "pending",
+      "data_dependency": "verified text classification and historical service composition"
+    },
+    {
+      "id": 27,
+      "name": "Сумма продаж дополнительных услуг",
+      "formula": "sum_verified_additional_line_amounts",
+      "unit": "RUB",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending",
+      "data_dependency": "verified text classification and historical service composition; documented monetary amount per service"
+    },
+    {
+      "id": 28,
+      "name": "Доля сделок с дополнительными услугами",
+      "formula": "100 * count_won_with_extras / count_won_with_known_composition",
+      "unit": "percent",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending",
+      "data_dependency": "verified text classification and historical service composition"
+    },
+    {
+      "id": 29,
+      "name": "Средний чек сделок с дополнительными услугами",
+      "formula": "sum_known_budget(won with extras) / count_known_budget(won with extras)",
+      "unit": "RUB/deal",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending",
+      "data_dependency": "verified text classification and historical service composition"
+    },
+    {
+      "id": 30,
+      "name": "Средний чек сделок без дополнительных услуг",
+      "formula": "sum_known_budget(won without extras) / count_known_budget(won without extras)",
+      "unit": "RUB/deal",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending",
+      "data_dependency": "verified text classification and historical service composition"
+    },
+    {
+      "id": 31,
+      "name": "Разница средних чеков с допуслугами и без них",
+      "formula": "metric_29 - metric_30",
+      "unit": "RUB/deal",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending",
+      "data_dependency": "verified text classification and historical service composition"
+    },
+    {
+      "id": 32,
+      "name": "Доля дополнительных услуг в сумме продаж",
+      "formula": "100 * metric_27 / metric_10",
+      "unit": "percent",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending",
+      "data_dependency": "verified text classification and historical service composition; documented monetary amount per service"
+    },
+    {
+      "id": 33,
+      "name": "Изменение суммы продаж к предыдущему периоду",
+      "formula": "metric_10(current) - metric_10(previous)",
+      "unit": "RUB",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 34,
+      "name": "Изменение суммы продаж к предыдущему периоду, %",
+      "formula": "100 * (metric_10(current) - metric_10(previous)) / metric_10(previous)",
+      "unit": "percent",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 35,
+      "name": "Изменение среднего чека, %",
+      "formula": "100 * (metric_11(current) - metric_11(previous)) / metric_11(previous)",
+      "unit": "percent",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 36,
+      "name": "Изменение количества продаж, %",
+      "formula": "100 * (metric_9(current) - metric_9(previous)) / metric_9(previous)",
+      "unit": "percent",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    },
+    {
+      "id": 37,
+      "name": "Среднедневной объём продаж",
+      "formula": "metric_10 / covered_calendar_days_samara",
+      "unit": "RUB/day",
+      "status": "approved",
+      "grouped": false,
+      "production_validation": "pending"
+    }
+  ],
+  "approval_evidence": "User explicitly approved all five Sales methodology decisions on 2026-12-12; no additional conditions."
+}
