@@ -19,6 +19,7 @@ class StorageTests(unittest.TestCase):
         store = object.__new__(PostgresStore)
         store.store = Mock()
         store.store.upsert_page.return_value = 1
+        store.capacity = Mock()
         store.lock_conn = Mock()
         store.run_id = 1
         store.records_seen = store.records_saved = 0
