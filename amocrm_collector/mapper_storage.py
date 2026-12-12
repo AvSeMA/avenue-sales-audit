@@ -630,12 +630,15 @@ def _projection_value(value: Any, role: str) -> Any:
 class AmoCRMMapperStore:
     """Strictly map rows into pre-existing approved public amoCRM tables."""
 
-    def __init__(self, database_url: str, schema: str = "public", *, fill_missing: bool = False):
+    def __init__(self, database_url: str, schema: str = "public", *, fill_missing: bool = False, batch_mode: bool = True):
         if schema != "public":
             raise ValueError("Маппер amoCRM разрешает запись только в схему public")
         import psycopg
         self.conn = psycopg.connect(database_url, autocommit=False)
         self.fill_missing = fill_missing
+        self.batch_mode = batch_mode
+        self.conn.execute("SELECT set_config('statement_timeout','30s',false), set_config('lock_timeout','5s',false), set_config('idle_in_transaction_session_timeout','30s',false), set_config('transaction_timeout','120s',false)")
+        self.conn.commit()
         self.metadata: dict[tuple[int, int], dict[str, Any]] = {}
         self.table_types: dict[tuple[str, str], str] = {}
         self.section_tables: dict[int, str] = {}
@@ -1007,6 +1010,14 @@ class AmoCRMMapperStore:
         if identity_column != "record_id":
             payload.setdefault(identity_column, external_id)
         identity_value = payload[identity_column]
+        if getattr(self,"_pending",None) is not None:
+            registry = None if section_id in {3,13} else self.identity_registry_fields.get((section_id,str(identity_number)))
+            key = str(external_id) if registry is not None else f"{entity_type}:{external_id}"
+            self._pending.append({"section":section_id,"kind":entity_type,"key":key,
+                "external_id":str(external_id),"registry":registry,"table":table,
+                "identity_column":identity_column,"payload":payload,
+                "raw":dict(raw) if isinstance(raw,Mapping) else {}})
+            return
         found = self._find_existing_typed_record(
             table, identity_column, identity_value, section_id, entity_type, external_id
         )
@@ -1067,6 +1078,10 @@ class AmoCRMMapperStore:
             source_type = "contacts"
         saved = 0
         previous_fill = self.fill_missing
+        if getattr(self,"batch_mode",False):
+            if len(rows)>100:
+                raise ValueError("mapper transaction exceeds 100 source rows")
+            self._pending=[]
         if minimal:
             self.fill_missing = True
         try:
@@ -1164,10 +1179,16 @@ class AmoCRMMapperStore:
                         message_id, message_values = message
                         self._upsert(10, "talk_messages", message_id, message_values, raw)
                         saved += 1
+            if getattr(self,"_pending",None) is not None:
+                from .batch_writer import flush
+                flush(self,self._pending)
             self.conn.commit()
-        except Exception as exc:
+        except BaseException:
             self.conn.rollback()
-            raise RuntimeError(f"amoCRM mapping to documented src tables failed: {exc}") from exc
+            # Labels learned in a rolled-back transaction cannot be reused.
+            self.label_cache.clear()
+            raise
         finally:
+            self._pending=None
             self.fill_missing = previous_fill
         return saved
