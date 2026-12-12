@@ -20,9 +20,13 @@ $$;
 CREATE FUNCTION avenue_sales_projection.amount(v text) RETURNS numeric LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog AS $$
  SELECT CASE WHEN v ~ '^-?[0-9]{1,18}([.][0-9]{1,8})?$' THEN v::numeric END
 $$;
-CREATE FUNCTION avenue_sales_projection.enum_ids(items jsonb) RETURNS text LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog AS $
+CREATE FUNCTION avenue_sales_projection.enum_ids(items jsonb) RETURNS text LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog AS $$
  SELECT CASE WHEN jsonb_array_length(items)=0 THEN NULL
- WHEN EXISTS(SELECT 1 FROM jsonb_array_elements(items) i WHERE coalesce(i->>'enum_id','') !~ '^[0-9]+ WITH (security_barrier=true) AS
+ WHEN EXISTS(SELECT 1 FROM jsonb_array_elements(items) i WHERE coalesce(i->>'enum_id','') !~ '^[0-9]+$') THEN NULL
+ WHEN jsonb_array_length(items)=1 THEN items->0->>'enum_id'
+ ELSE (SELECT jsonb_agg(i->>'enum_id' ORDER BY ord)::text FROM jsonb_array_elements(items) WITH ORDINALITY AS x(i,ord)) END
+$$;
+CREATE VIEW avenue_sales_projection.deals WITH (security_barrier=true) AS
  SELECT record_id,
  CASE WHEN raw_payload->>'id'=external_record_id THEN external_record_id END AS f_022_id_sdelki,
  avenue_sales_projection.amount(raw_payload->>'price') AS f_024_byudzhet_sdelki,
@@ -77,7 +81,12 @@ CREATE VIEW avenue_sales_projection.history WITH (security_barrier=true) AS
  (b.custom IS NOT NULL) AS projection_old_custom_present,
  (a.custom IS NOT NULL) AS projection_new_custom_present,
  (((jsonb_array_length(b.custom_items)>1 OR jsonb_array_length(a.custom_items)>1)
-   AND NOT (coalesce(f.field_id,'')='2302381' AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(b.custom_items||a.custom_items) i WHERE i->>'field_id' IS DISTINCT FROM '2302381' OR coalesce(i->>'enum_id','') !~ '^[0-9]+ jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_before[*].lead_status'))>1 OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_after[*].lead_status'))>1 OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_before[*].responsible_user'))>1 OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_after[*].responsible_user'))>1) AS projection_ambiguous
+   AND NOT (coalesce(f.field_id,'')='2302381' AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(b.custom_items||a.custom_items) i WHERE i->>'field_id' IS DISTINCT FROM '2302381' OR coalesce(i->>'enum_id','') !~ '^[0-9]+$')))
+  OR (b.custom IS NOT NULL AND a.custom IS NOT NULL AND b.custom->>'field_id' IS DISTINCT FROM a.custom->>'field_id')
+  OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_before[*].lead_status'))>1
+  OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_after[*].lead_status'))>1
+  OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_before[*].responsible_user'))>1
+  OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_after[*].responsible_user'))>1) AS projection_ambiguous
  FROM public.source_records s
  CROSS JOIN LATERAL (SELECT
   jsonb_path_query_first(s.raw_payload,'$.value_before[*].lead_status') status,
