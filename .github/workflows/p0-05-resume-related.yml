@@ -20,7 +20,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r amocrm_collector/requirements.txt pytest==8.3.5
       - run: PYTHONPATH=. python -m pytest -q amocrm_collector/tests
-      - name: Resume verified checkpoints or safely replay related resources
+      - name: Recover legacy nullable deletion flags and resume checkpoints
         env:
           DATABASE_URL: ${{ secrets.AMOCRM_DATABASE_URL }}
           AMOCRM_ACCESS_TOKEN: ${{ secrets.AMOCRM_ACCESS_TOKEN }}
