@@ -445,4 +445,89 @@ begin
 end;
 $function$;
 
+-- Preserve P0-02 user JWT boundary and restrict prior versions by existing manager RLS.
+SET LOCAL ROLE avenue_dashboard;
+CREATE OR REPLACE FUNCTION avenue_private.authorized_sales_filters(p_filters jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $fn$
+DECLARE mapping record; k text; v jsonb; date_from date; date_to date;
+BEGIN
+ IF auth.uid() IS NULL THEN RAISE EXCEPTION 'authentication required' USING ERRCODE='42501'; END IF;
+ SELECT a.app_role,a.crm_manager_id INTO mapping FROM public.app_user_access a
+ WHERE a.user_id=auth.uid() AND a.is_active;
+ IF NOT FOUND OR mapping.app_role NOT IN ('owner','sales_head','manager') THEN
+   RAISE EXCEPTION 'sales access denied' USING ERRCODE='42501';
+ END IF;
+ IF jsonb_typeof(p_filters) IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'invalid filters' USING ERRCODE='22023'; END IF;
+ FOR k,v IN SELECT key,value FROM jsonb_each(p_filters) LOOP
+   IF k NOT IN ('date_from','date_to','event_type','manager_id','primary_service_id','additional_service_id','service_direction_id','premises_type_id','source_id','sales_direction','published_version')
+      OR jsonb_typeof(v) IS DISTINCT FROM 'string' OR length(v#>>'{}')>128 OR (v#>>'{}')~'[[:cntrl:]]' THEN
+      RAISE EXCEPTION 'invalid filters' USING ERRCODE='22023';
+   END IF;
+ END LOOP;
+ IF coalesce(p_filters->>'date_from','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2} OR coalesce(p_filters->>'date_to','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2} THEN
+   RAISE EXCEPTION 'invalid dates' USING ERRCODE='22023';
+ END IF;
+ BEGIN
+   date_from=(p_filters->>'date_from')::date; date_to=(p_filters->>'date_to')::date;
+ EXCEPTION WHEN datetime_field_overflow OR invalid_datetime_format THEN
+   RAISE EXCEPTION 'invalid dates' USING ERRCODE='22023';
+ END;
+ IF date_from>date_to OR to_char(date_from,'YYYY-MM-DD')<>p_filters->>'date_from' OR to_char(date_to,'YYYY-MM-DD')<>p_filters->>'date_to' THEN
+   RAISE EXCEPTION 'invalid dates' USING ERRCODE='22023';
+ END IF;
+ IF coalesce(p_filters->>'event_type','won') NOT IN ('created','booked','completed','won','lost','cancelled') THEN
+   RAISE EXCEPTION 'invalid event type' USING ERRCODE='22023';
+ END IF;
+ IF p_filters ? 'published_version' AND coalesce(p_filters->>'published_version','') !~ '^[1-9][0-9]{0,17}
+   IF nullif(p_filters->>'manager_id','') IS NOT NULL AND p_filters->>'manager_id'<>mapping.crm_manager_id THEN
+     RAISE EXCEPTION 'manager scope denied' USING ERRCODE='42501';
+   END IF;
+   p_filters=jsonb_set(p_filters,'{manager_id}',to_jsonb(mapping.crm_manager_id),true);
+ END IF;
+ RETURN p_filters;
+END $fn$;
+ THEN RAISE EXCEPTION 'invalid version' USING ERRCODE='22023'; END IF;
+ IF mapping.app_role='manager' THEN
+   IF nullif(p_filters->>'manager_id','') IS NOT NULL AND p_filters->>'manager_id'<>mapping.crm_manager_id THEN
+     RAISE EXCEPTION 'manager scope denied' USING ERRCODE='42501';
+   END IF;
+   p_filters=jsonb_set(p_filters,'{manager_id}',to_jsonb(mapping.crm_manager_id),true);
+ END IF;
+ RETURN p_filters;
+END $fn$;
+CREATE OR REPLACE FUNCTION avenue_private.sales_dashboard(p_filters jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+DECLARE checked jsonb; result jsonb; scoped_role text;
+BEGIN
+ checked=avenue_private.authorized_sales_filters(p_filters);
+ IF checked ? 'published_version' THEN RAISE EXCEPTION 'dashboard uses current version' USING ERRCODE='22023'; END IF;
+ SELECT app_role INTO scoped_role FROM public.app_user_access WHERE user_id=auth.uid();
+ result=analytics.get_sales_dashboard_v1(checked);
+ IF scoped_role='manager' AND result IS NOT NULL THEN
+   result=jsonb_set(result,'{source_event_count}','null'::jsonb,true);
+ END IF;
+ RETURN result;
+END $fn$;
+CREATE OR REPLACE FUNCTION avenue_private.sales_deals(p_filters jsonb,p_limit integer,p_offset integer)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+DECLARE checked jsonb; result jsonb; total bigint; publication record; v bigint;
+BEGIN
+ checked=avenue_private.authorized_sales_filters(p_filters);
+ IF p_limit IS NULL OR p_limit<1 OR p_limit>100 OR p_offset IS NULL OR p_offset<0 THEN
+   RAISE EXCEPTION 'invalid pagination' USING ERRCODE='22023';
+ END IF;
+ IF NOT checked ? 'published_version' THEN RAISE EXCEPTION 'publication_version_required' USING ERRCODE='22023'; END IF;
+ v=(checked->>'published_version')::bigint;
+ SELECT r.status,r.version,r.history_start,r.history_end INTO publication FROM analytics.publication_runs r WHERE r.version=v;
+ IF NOT FOUND OR publication.status<>'published' OR publication.history_start>(checked->>'date_from')::date OR publication.history_end<(checked->>'date_to')::date THEN
+   RETURN jsonb_build_object('rows','[]'::jsonb,'total_count',NULL,'available',false,'status','publication_unavailable','published_version',v::text);
+ END IF;
+ SELECT coalesce(jsonb_agg(to_jsonb(d)),'[]'::jsonb),coalesce(max(d.total_count),0)
+ INTO result,total FROM analytics.get_sales_deals_v1(checked,p_limit,p_offset) d;
+ IF total=0 AND p_offset>0 THEN
+   SELECT coalesce(max(d.total_count),0) INTO total FROM analytics.get_sales_deals_v1(checked,1,0) d;
+ END IF;
+ RETURN jsonb_build_object('rows',result,'total_count',total,'available',true,'status','ready','data_version',v,'published_version',v::text);
+END $fn$;
+RESET ROLE;
 commit;
