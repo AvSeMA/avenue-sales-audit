@@ -4,7 +4,7 @@ from datetime import datetime, date, timezone
 from decimal import Decimal
 from unittest.mock import Mock
 from amocrm_collector.mapper import map_record
-from amocrm_collector.mapper_storage import AmoCRMMapperStore, _doc_values, _projection_value
+from amocrm_collector.mapper_storage import AmoCRMMapperStore, _doc_values, _projection_value, _date_pair
 
 class TypedProjectionTests(unittest.TestCase):
     def payload(self, section, entity, raw, spec, types):
@@ -36,7 +36,7 @@ class TypedProjectionTests(unittest.TestCase):
         self.assertEqual(got["pipeline"],"379278")
         self.assertEqual(got["manager"],"9")
         self.assertEqual(got["created_at"],datetime.fromtimestamp(1793476800,timezone.utc))
-        self.assertEqual(got["created_date"],date(2026,11,1))
+        self.assertIsNone(got["created_date"])
         self.assertIs(got["deleted"],False)
 
     def test_history_id_and_stage_reference_are_not_dropped(self):
@@ -61,6 +61,11 @@ class TypedProjectionTests(unittest.TestCase):
         self.assertIsNone(values[45]["reference_id"])
         self.assertIsNone(_projection_value("label","reference_id"))
         self.assertEqual(_projection_value(False,"value"),False)
+
+    def test_explicit_date_only_is_not_invented_midnight(self):
+        self.assertEqual(_date_pair("2026-11-01"),(None,date(2026,11,1)))
+        self.assertEqual(_date_pair({"date":"2026-11-01"}),(None,date(2026,11,1)))
+        self.assertEqual(_date_pair(1793476800),(datetime.fromtimestamp(1793476800,timezone.utc),None))
 
     def test_pipeline_status_keeps_parent_pipeline_id(self):
         raw={"id":142,"name":"Won","pipeline_id":379278}
