@@ -5,6 +5,8 @@ import json
 import os
 import pathlib
 import subprocess
+import secrets
+import time
 import tempfile
 import urllib.request
 from urllib.parse import urlsplit,unquote
@@ -67,6 +69,44 @@ def restore_verified(archive,key,expected,directory):
         raise RuntimeError("archive_digest_mismatch")
     return actual
 
+def verify_sql_restore(directory,info):
+    """Import the downloaded binary COPY into independent network-isolated PG17."""
+    name="avenue-archive-verify-"+secrets.token_hex(8)
+    base=["docker","exec","-i","-e","PGOPTIONS=-c timezone=UTC -c datestyle=ISO,MDY",name,
+          "psql","-X","-qAt","-v","ON_ERROR_STOP=1","-U","postgres","-d","postgres"]
+    def run(query,source=None):
+        data=query.encode() if source is None else source.read_bytes()
+        args=base if source is None else base+["-c",query]
+        return subprocess.run(args,input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True).stdout.decode().strip()
+    try:
+        subprocess.run(["docker","run","-d","--network","none","--name",name,
+                        "-e","POSTGRES_HOST_AUTH_METHOD=trust","postgres:17.12"],
+                       check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        for _ in range(60):
+            if subprocess.run(["docker","exec",name,"pg_isready","-U","postgres"],
+                              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("restore_database_unready")
+        run("""CREATE TABLE parents(record_id bigint PRIMARY KEY,section_id integer NOT NULL,
+              record_kind text NOT NULL,record_key text NOT NULL,update_policy text NOT NULL
+              CHECK(update_policy='A1' AND section_id IN(8,17,18,19,26)));
+              CREATE TABLE versions(version_id bigint PRIMARY KEY,record_id bigint NOT NULL REFERENCES parents,
+              version_no integer NOT NULL,captured_at timestamptz NOT NULL,source_updated_at timestamptz,
+              content_hash text NOT NULL,raw_payload jsonb NOT NULL,normalized_snapshot jsonb NOT NULL,
+              UNIQUE(record_id,version_no));""")
+        run("COPY parents FROM STDIN WITH (FORMAT binary)",directory/"parents.copy")
+        run("COPY versions FROM STDIN WITH (FORMAT binary)",directory/"history.copy")
+        actual=json.loads(run("""SELECT jsonb_build_array(count(*),
+          encode(sha256(convert_to(coalesce(string_agg(encode(sha256(convert_to(to_jsonb(v)::text,'UTF8')),'hex'),'' ORDER BY version_id),''),'UTF8')),'hex'))
+          FROM versions v;"""))
+        if actual!=[info["rows"],info["ordered_row_sha256"]]:
+            raise RuntimeError("independent_sql_restore_mismatch")
+        print("PASS: independent network-isolated PostgreSQL restore, all row digests and parent identities")
+    finally:
+        subprocess.run(["docker","rm","-f","-v",name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)
+
 def storage_request(method,name,token,publishable,body=None):
     url="https://"+REF+".supabase.co/storage/v1/object/"+("authenticated/" if method=="GET" else "")+BUCKET+"/"+name
     req=urllib.request.Request(url,data=body,method=method,headers={"Authorization":"Bearer "+token,
@@ -119,11 +159,12 @@ def main():
         if sha(downloaded)!=digest:
             raise RuntimeError("uploaded_ciphertext_mismatch")
         restore_verified(downloaded,key,info,root/"restored")
+        verify_sql_restore(root/"restored",info)
         # No production cutover. Report only metadata; no raw content.
         print("PASS: persisted encrypted object, download, authenticated decryption and file digests")
         print(json.dumps({"object":name,"cipher_sha256":digest,"bytes":encrypted.stat().st_size,"rows":info["rows"],
                           "snapshot_utc":info["snapshot_utc"],"ordered_row_sha256":info["ordered_row_sha256"]}))
-        print("PARTIAL: independent SQL restore, off-project backup, key recovery and cutover still required")
+        print("PARTIAL: off-project backup, key recovery and cutover still required")
 
 if __name__=="__main__":
     try:
