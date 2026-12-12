@@ -28,6 +28,20 @@ def recover_scope(store, prior_id, cutoff):
     if not prior or prior[0] != "partial" or prior[1].get("mode") != "full" or prior[1].get("start_date") != store.start_date:
         raise RuntimeError("recovery requires matching partial full run")
     cycle = int(prior[1]["cycle_id"])
+    # Base stages belong to the initial full run, not the most recent
+    # continuation. Walk a bounded, strictly decreasing run ancestry.
+    base_id = prior_id
+    ancestor = prior
+    while ancestor[1].get("resumed_from") is not None:
+        parent = int(ancestor[1]["resumed_from"])
+        if not 0 < parent < base_id or prior_id-parent>100000:
+            raise RuntimeError("invalid recovery ancestry")
+        base_id = parent
+        ancestor = store.lock_conn.execute(
+            "SELECT status,details FROM public.ingestion_runs WHERE run_id=%s AND lower(source_name)='amocrm'",
+            (base_id,)).fetchone()
+        if not ancestor or ancestor[0] != "partial" or ancestor[1].get("mode") != "full" or ancestor[1].get("start_date") != store.start_date:
+            raise RuntimeError("invalid recovery ancestry")
     prefix = f"full:{store.start_date}:"
     # Verify the original completed base-stage markers before recovering.
     for stage in BASE_STAGES:
@@ -37,7 +51,7 @@ def recover_scope(store, prior_id, cutoff):
         if not row:
             raise RuntimeError("missing base-stage checkpoint")
         mark=json.loads(row[0])
-        if mark.get("status")!="complete" or mark.get("run_id")!=prior_id:
+        if mark.get("status")!="complete" or mark.get("run_id")!=base_id:
             raise RuntimeError("base-stage checkpoint mismatch")
     leads=store.conn.execute(
         "SELECT raw_payload FROM public.source_records WHERE section_id=2 AND record_kind='leads' "
@@ -57,16 +71,29 @@ def recover_scope(store, prior_id, cutoff):
         raise RuntimeError("recovered scope empty")
     return cycle,current,historical
 
-def event_batch_keys(store, relations, cutoff):
+def expected_batch_keys(store, relations, historical, cutoff):
+    """Match the exact key algorithm for every resumable resource and scope."""
     result=set()
-    for path,collection,params,chunk in related_queries("events",relations):
-        ids=list(params["_ids"])
-        base={k:v for k,v in params.items() if k not in {"_ids","_contact_ids"}}
-        for off in range(0,len(ids),chunk):
-            query={"path":path,"collection":collection,"params":base,
-                   "id_filter":"filter[entity_id][]","ids":ids[off:off+chunk],"cutoff":cutoff}
-            result.add(store.batch_key("events",query))
+    def add(name, scope, start):
+        for path,collection,params,chunk in related_queries(name,scope):
+            ids=list(params["_ids"])
+            base={k:v for k,v in params.items() if k not in {"_ids","_contact_ids"}}
+            id_filter="filter[contact_id][]" if params.get("_contact_ids") else "filter[entity_id][]"
+            for off in range(0,len(ids),chunk):
+                query={"path":path,"collection":collection,"params":base,
+                       "id_filter":id_filter,"ids":ids[off:off+chunk],"cutoff":start}
+                result.add(store.batch_key(name,query))
+    for name in ("events","leads_notes","contacts_notes","companies_notes","customers_notes","talks"):
+        add(name,relations,cutoff)
+    for name in sorted(HISTORICAL_BUSINESS_RESOURCES-{"contact_chats"}):
+        add(name,historical,None)
+    from .app import CONTACT_CHATS_BATCH_SIZE
+    ids=sorted(relations["contacts"])
+    for off in range(0,len(ids),CONTACT_CHATS_BATCH_SIZE):
+        query={"path":"api/v4/contacts/chats","ids":ids[off:off+CONTACT_CHATS_BATCH_SIZE]}
+        result.add(store.batch_key("contact_chats",query))
     return result
+
 
 async def run():
     prior_id=int(os.environ["AMOCRM_RESUME_RUN_ID"])
@@ -80,11 +107,11 @@ async def run():
         # previously committed event batch is still in the recovered scope.
         store.mode="full"
         store.cycle_id=cycle
-        prefix=f"full:{store.start_date}:batch:{cycle}:events:"
+        prefix=f"full:{store.start_date}:batch:{cycle}:"
         completed={row[0] for row in store.lock_conn.execute(
             "SELECT stream_name FROM public.ingestion_checkpoints WHERE source_name='amocrm' "
             "AND stream_name LIKE %s AND checkpoint_value='complete'",(prefix+"%",)).fetchall()}
-        expected=event_batch_keys(store,relations,cutoff)
+        expected=expected_batch_keys(store,relations,historical,cutoff)
         if not completed.issubset(expected):
             print(f"CHECKPOINT_MISMATCH: matched={len(completed & expected)} prior={len(completed)} expected={len(expected)}",flush=True)
             # A changed scope must not inherit any completed markers. Replay only
@@ -99,7 +126,7 @@ async def run():
         else:
             store.cycle_id=run_id
         store.lock_conn.execute("UPDATE public.ingestion_runs SET details=details || %s::jsonb WHERE run_id=%s",
-            (json.dumps({"cycle_id":store.cycle_id,"resumed_from":prior_id,"scope":"reconstructed","prior_event_batches":len(completed & expected) if reuse_cycle else 0}),run_id))
+            (json.dumps({"cycle_id":store.cycle_id,"resumed_from":prior_id,"scope":"reconstructed","prior_completed_batches":len(completed & expected) if reuse_cycle else 0}),run_id))
         api=AmoCRMClient(os.environ["AMOCRM_BASE_URL"],os.environ["AMOCRM_ACCESS_TOKEN"],
             requests_per_second=float(os.getenv("AMOCRM_REQUESTS_PER_SECOND","6")),
             max_concurrency=int(os.getenv("AMOCRM_MAX_CONCURRENCY","6")),timeout=60)
@@ -143,7 +170,7 @@ if __name__=="__main__":
         sys.exit(asyncio.run(run()))
     except Exception as exc:
         # Never log source payloads, customer IDs, or DSNs.
-        safe = {"recovery requires matching partial full run","missing base-stage checkpoint","base-stage checkpoint mismatch","recovered scope empty"}
+        safe = {"recovery requires matching partial full run","missing base-stage checkpoint","base-stage checkpoint mismatch","recovered scope empty","invalid recovery ancestry"}
         reason = str(exc) if isinstance(exc,RuntimeError) and str(exc) in safe else type(exc).__name__
         print("FAIL: recovery",reason,getattr(exc,"sqlstate",None) or "-",file=sys.stderr)
         sys.exit(1)
