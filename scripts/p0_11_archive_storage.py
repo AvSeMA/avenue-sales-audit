@@ -1,4 +1,5 @@
 """Cold archive format v1. Export read-only; never delete from production."""
+import base64
 import hashlib
 import json
 import os
@@ -67,9 +68,9 @@ def restore_verified(archive,key,expected,directory):
     return actual
 
 def storage_request(method,name,token,publishable,body=None):
-    url="https://"+REF+".supabase.co/storage/v1/object/"+BUCKET+"/"+name
+    url="https://"+REF+".supabase.co/storage/v1/object/"+("authenticated/" if method=="GET" else "")+BUCKET+"/"+name
     req=urllib.request.Request(url,data=body,method=method,headers={"Authorization":"Bearer "+token,
-        "apikey":publishable,"Content-Type":"application/octet-stream","x-upsert":"false"})
+        "apikey":publishable,"Content-Type":"application/octet-stream","x-upsert":"false","Cache-Control":"no-store"})
     # No redirect may forward credentials to a different host.
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs):
@@ -87,6 +88,13 @@ def main():
     password=os.environ["ARCHIVE_ENCRYPTION_PASSPHRASE"]
     if len(password)<40 or not token or not pub:
         raise RuntimeError("missing_archive_credentials")
+    # The server verifies JWT signatures. Here we also reject privileged keys.
+    jwt=token.split(".")
+    if len(jwt)!=3:
+        raise RuntimeError("archive_user_jwt_required")
+    claims=json.loads(base64.urlsafe_b64decode(jwt[1]+"="*(-len(jwt[1])%4)))
+    if claims.get("role")!="authenticated" or not claims.get("sub"):
+        raise RuntimeError("archive_user_jwt_required")
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as temp:
         root=pathlib.Path(temp)
