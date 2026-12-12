@@ -6,15 +6,15 @@ WITH deals(id, day, budget, area, primary_service) AS (
 ), addons(id, service, amount) AS (VALUES ('a','extra',10.10::numeric)),
 cancellation_deals(id,budget) AS (VALUES ('c',50::numeric)),
 transitions(id,kind,day) AS (VALUES ('c','booked',DATE '2026-01-07'),('c','lost',DATE '2026-03-02'),('c','lost',DATE '2026-03-03')),
-first_loss AS (SELECT id,min(day) day FROM transitions WHERE kind='lost' GROUP BY id),
+first_loss AS (SELECT id,min(day) AS event_day FROM transitions WHERE kind='lost' GROUP BY id),
 first_cancellation AS (
- SELECT l.id,min(l.day) day FROM transitions l WHERE l.kind='lost'
+ SELECT l.id,min(l.day) AS event_day FROM transitions l WHERE l.kind='lost'
  AND EXISTS(SELECT 1 FROM transitions b WHERE b.id=l.id AND b.kind='booked' AND b.day<l.day)
  AND NOT EXISTS(SELECT 1 FROM transitions x WHERE x.id=l.id AND x.kind IN ('completed','won') AND x.day<=l.day)
  GROUP BY l.id
 ),
-loss_totals AS (SELECT count(*) n,coalesce(sum(budget),0) b FROM first_loss JOIN cancellation_deals USING(id) WHERE day=DATE '2026-03-02'),
-cancel_totals AS (SELECT count(*) n,coalesce(sum(budget),0) b FROM first_cancellation JOIN cancellation_deals USING(id) WHERE day=DATE '2026-03-02'),
+loss_totals AS (SELECT count(*) n,coalesce(sum(budget),0) b FROM first_loss JOIN cancellation_deals USING(id) WHERE event_day=DATE '2026-03-02'),
+cancel_totals AS (SELECT count(*) n,coalesce(sum(budget),0) b FROM first_cancellation JOIN cancellation_deals USING(id) WHERE event_day=DATE '2026-03-02'),
 current_deals AS (SELECT * FROM deals WHERE day >= DATE '2026-03-02' AND day < DATE '2026-03-03'),
 prior AS (SELECT count(*) n,sum(budget) b,avg(budget) a FROM deals WHERE day=DATE '2026-03-01'),
 totals AS (SELECT count(*) n,sum(budget) b,avg(budget) a,sum(area) area_sum,avg(area) area_avg,
