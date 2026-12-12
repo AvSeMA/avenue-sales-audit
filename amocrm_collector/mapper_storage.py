@@ -627,6 +627,19 @@ def _projection_value(value: Any, role: str) -> Any:
     return None
 
 
+def _date_pair(value):
+    """The actual schema allows an exact instant OR a date, never both."""
+    raw = value.get("timestamp",value.get("date")) if isinstance(value,Mapping) else value
+    if isinstance(raw,date) and not isinstance(raw,datetime):
+        return None,raw
+    if isinstance(raw,str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}",raw):
+        try:
+            return None,date.fromisoformat(raw)
+        except ValueError:
+            return None,None
+    return _source_timestamp(raw),None
+
+
 class AmoCRMMapperStore:
     """Strictly map rows into pre-existing approved public amoCRM tables."""
 
@@ -762,6 +775,15 @@ class AmoCRMMapperStore:
         if (self._table_for_section(section_id), column) not in self.table_types:
             raise RuntimeError(f"Поле registry указывает на отсутствующую колонку {column}")
         return column
+
+    def _paired_column(self, section_id, column):
+        for (section,number),spec in self.metadata.items():
+            if section==section_id and "timestamp" in spec and "date" in spec:
+                if spec["timestamp"]==column:
+                    return spec["date"]
+                if spec["date"]==column:
+                    return spec["timestamp"]
+        return None
 
     def _reference_label(self, source_section: int, id_number: int,
                          name_number: int, reference_id: Any) -> str | None:
@@ -988,6 +1010,14 @@ class AmoCRMMapperStore:
             spec = self.metadata.get((section_id, number))
             if spec is None:
                 raise RuntimeError(f"Поле {number} отсутствует в field_registry section={section_id}")
+            if "timestamp" in spec and "date" in spec and "value" not in spec:
+                instant,day = _date_pair(value)
+                if instant is not None or day is not None:
+                    # Clear the alternative in a normal update. Backfill must
+                    # keep an already present alternative (see pair guard).
+                    payload[self._column_for(section_id,number,"timestamp")] = instant
+                    payload[self._column_for(section_id,number,"date")] = day
+                continue
             for role in _projection_roles(spec):
                 column = self._column_for(section_id, number, role)
                 if not column:
@@ -1037,10 +1067,13 @@ class AmoCRMMapperStore:
             updates = {k: v for k, v in payload.items() if k not in {"record_id", "section_id"}}
             if updates:
                 if self.fill_missing:
-                    assignments = sql.SQL(", ").join(
-                        sql.SQL("{}=COALESCE({}, %s)").format(sql.Identifier(k), sql.Identifier(k))
-                        for k in updates
-                    )
+                    def fill_assignment(k):
+                        pair=self._paired_column(section_id,k)
+                        if pair:
+                            return sql.SQL("{}=CASE WHEN {} IS NOT NULL THEN {} ELSE COALESCE({},%s) END").format(
+                                sql.Identifier(k),sql.Identifier(pair),sql.Identifier(k),sql.Identifier(k))
+                        return sql.SQL("{}=COALESCE({}, %s)").format(sql.Identifier(k),sql.Identifier(k))
+                    assignments = sql.SQL(", ").join(fill_assignment(k) for k in updates)
                     missing = sql.SQL(" OR ").join(
                         sql.SQL("{} IS NULL").format(sql.Identifier(k)) for k in updates
                     )
@@ -1186,7 +1219,8 @@ class AmoCRMMapperStore:
         except BaseException:
             self.conn.rollback()
             # Labels learned in a rolled-back transaction cannot be reused.
-            self.label_cache.clear()
+            if hasattr(self,"label_cache"):
+                self.label_cache.clear()
             raise
         finally:
             self._pending=None
