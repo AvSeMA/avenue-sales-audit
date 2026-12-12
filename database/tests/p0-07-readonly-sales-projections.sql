@@ -41,7 +41,8 @@ BEGIN
  IF NOT EXISTS(SELECT 1 FROM avenue_sales_projection.history WHERE record_id=110 AND f_083_id_sobytiya_izmeneniya_sdelki IS NULL AND f_085_data_i_vremya_izmeneniya_at IS NULL) THEN RAISE EXCEPTION 'invalid event silently accepted'; END IF;
  IF NOT EXISTS(SELECT 1 FROM avenue_sales_projection.stage_dictionary WHERE f_230_id_voronki_fiz_otdel='379278' AND f_232_id_etapa='142') THEN RAISE EXCEPTION 'dictionary failed'; END IF;
  BEGIN PERFORM raw_payload FROM public.source_records LIMIT 1; RAISE EXCEPTION 'raw payload exposed'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
- BEGIN DELETE FROM avenue_sales_projection.history WHERE false; RAISE EXCEPTION 'projection write exposed'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ IF EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='avenue_sales_projection' AND c.relkind='v' AND has_table_privilege(current_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')) THEN RAISE EXCEPTION 'projection write ACL exposed'; END IF;
+ BEGIN DELETE FROM avenue_sales_projection.deals WHERE false; RAISE EXCEPTION 'projection write exposed'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 END $$;
 RESET ROLE;
 SET ROLE avenue_sales_projector;
