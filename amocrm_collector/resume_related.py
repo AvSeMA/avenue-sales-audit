@@ -7,6 +7,7 @@ No tasks, no direct history changes, no privileged database credentials.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -124,6 +125,11 @@ async def run():
         required = int(os.getenv("AMOCRM_REQUIRED_COMPLETED_BATCHES", "0"))
         if len(completed) < required:
             raise RuntimeError("checkpoint count below approved baseline")
+        approved_hash=os.getenv("AMOCRM_REQUIRED_CHECKPOINT_HASH","")
+        if approved_hash:
+            observed_hash=hashlib.sha256("\n".join(sorted(completed)).encode()).hexdigest()
+            if observed_hash!=approved_hash:
+                raise RuntimeError("approved checkpoint digest mismatch")
         reuse_cycle=True
         print(f"RECOVERY: matched={len(completed & expected)}/{len(completed)}; expected={len(expected)}; zero replay",flush=True)
         if os.getenv("AMOCRM_RECOVERY_PREFLIGHT_ONLY") == "1":
