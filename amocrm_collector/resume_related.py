@@ -86,12 +86,20 @@ async def run():
             "AND stream_name LIKE %s AND checkpoint_value='complete'",(prefix+"%",)).fetchall()}
         expected=event_batch_keys(store,relations,cutoff)
         if not completed.issubset(expected):
-            raise RuntimeError("recovered scope differs from completed event batches")
-        print(f"PASS: prior event checkpoints matched {len(completed)}/{len(completed)}; recovered leads={len(relations['leads'])}, contacts={len(relations['contacts'])}",flush=True)
+            print(f"CHECKPOINT_MISMATCH: matched={len(completed & expected)} prior={len(completed)} expected={len(expected)}",flush=True)
+            # A changed scope must not inherit any completed markers. Replay only
+            # related resources using append-only/idempotent writers and a new cycle.
+            reuse_cycle=False
+        else:
+            reuse_cycle=True
+        print(f"RECOVERY: matched={len(completed & expected)}/{len(completed)}; leads={len(relations['leads'])}, contacts={len(relations['contacts'])}, reuse_cycle={reuse_cycle}",flush=True)
         run_id=store.start_run("full")
-        store.cycle_id=cycle
+        if reuse_cycle:
+            store.cycle_id=cycle
+        else:
+            store.cycle_id=run_id
         store.lock_conn.execute("UPDATE public.ingestion_runs SET details=details || %s::jsonb WHERE run_id=%s",
-            (json.dumps({"cycle_id":cycle,"resumed_from":prior_id,"scope":"reconstructed","prior_event_batches":len(completed)}),run_id))
+            (json.dumps({"cycle_id":store.cycle_id,"resumed_from":prior_id,"scope":"reconstructed","prior_event_batches":len(completed & expected) if reuse_cycle else 0}),run_id))
         api=AmoCRMClient(os.environ["AMOCRM_BASE_URL"],os.environ["AMOCRM_ACCESS_TOKEN"],
             requests_per_second=float(os.getenv("AMOCRM_REQUESTS_PER_SECOND","6")),
             max_concurrency=int(os.getenv("AMOCRM_MAX_CONCURRENCY","6")),timeout=60)
@@ -135,5 +143,7 @@ if __name__=="__main__":
         sys.exit(asyncio.run(run()))
     except Exception as exc:
         # Never log source payloads, customer IDs, or DSNs.
-        print("FAIL: recovery",type(exc).__name__,getattr(exc,"sqlstate",None) or "-",file=sys.stderr)
+        safe = {"recovery requires matching partial full run","missing base-stage checkpoint","base-stage checkpoint mismatch","recovered scope empty"}
+        reason = str(exc) if isinstance(exc,RuntimeError) and str(exc) in safe else type(exc).__name__
+        print("FAIL: recovery",reason,getattr(exc,"sqlstate",None) or "-",file=sys.stderr)
         sys.exit(1)
