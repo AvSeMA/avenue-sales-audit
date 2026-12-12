@@ -1,0 +1,23 @@
+name: P0-11.1 synthetic archive format verification
+on:
+  push:
+    branches: [fix/p0-11-1-durable-archive-20261212]
+    paths: ['scripts/p0_11_archive_storage.py','scripts/test_p0_11_archive_storage.py','.github/workflows/p0-11-archive-format-test.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install 'psycopg[binary]==3.2.12'
+      - run: PYTHONPATH=. python3 scripts/test_p0_11_archive_storage.py

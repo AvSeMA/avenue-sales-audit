@@ -1,0 +1,25 @@
+name: P0-11.1 persistent encrypted archive (manual only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: p0-11-read-only-restore
+  cancel-in-progress: false
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install 'psycopg[binary]==3.2.12'
+      - name: Export, encrypt, upload and independently download (no DB writes)
+        env:
+          SOURCE_DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ARCHIVE_STORAGE_JWT: ${{ secrets.ARCHIVE_STORAGE_JWT }}
+          ARCHIVE_STORAGE_PUBLISHABLE_KEY: ${{ secrets.ARCHIVE_STORAGE_PUBLISHABLE_KEY }}
+          ARCHIVE_ENCRYPTION_PASSPHRASE: ${{ secrets.ARCHIVE_ENCRYPTION_PASSPHRASE }}
+        run: |
+          set +x
+          umask 077
+          python3 scripts/p0_11_archive_storage.py
