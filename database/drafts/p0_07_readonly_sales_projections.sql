@@ -32,6 +32,9 @@ CREATE VIEW avenue_sales_projection.deals WITH (security_barrier=true) AS
  FROM public.source_records WHERE section_id=2 AND record_kind='leads' AND analysis_run_id IS NULL;
 CREATE VIEW avenue_sales_projection.custom_fields WITH (security_barrier=true) AS
  SELECT s.record_id,
+ true AS projection_v1,
+ (jsonb_array_length(p.values)>0) AS projection_primary_present,
+ (jsonb_array_length(a.values)>0) AS projection_additional_present,
  CASE WHEN jsonb_array_length(p.values)>0 THEN (SELECT jsonb_agg(v->'value') FROM jsonb_array_elements(p.values) v)::text END AS f_044_osnovnaya_usluga,
  CASE WHEN jsonb_array_length(p.values)>0 AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(p.values) v WHERE coalesce(v->>'enum_id','') !~ '^[0-9]+$') THEN (SELECT jsonb_agg(v->>'enum_id') FROM jsonb_array_elements(p.values) v)::text END AS f_044_osnovnaya_usluga_id,
  CASE WHEN jsonb_array_length(a.values)>0 THEN (SELECT jsonb_agg(v->'value') FROM jsonb_array_elements(a.values) v)::text END AS f_045_dopolnitelnye_uslugi,
@@ -59,13 +62,15 @@ CREATE VIEW avenue_sales_projection.history WITH (security_barrier=true) AS
  avenue_sales_projection.amount(b.sale->>'sale') AS f_091_predydushchiy_byudzhet,
  avenue_sales_projection.amount(a.sale->>'sale') AS f_092_novyy_byudzhet,
  CASE WHEN f.field_id IN ('2302383','2302385','1596476') THEN f.field_id END AS f_095_id_izmenennogo_polzovatelskogo_pol,
- CASE WHEN f.field_id='1596476' THEN b.custom->>'text' END AS f_096_predydushchee_znachenie_polya,
+ CASE WHEN f.field_id IN ('1596476','2302385') THEN b.custom->>'text' END AS f_096_predydushchee_znachenie_polya,
  CASE WHEN f.field_id IN ('2302383','2302385') THEN b.custom->>'enum_id' END AS f_096_predydushchee_znachenie_polya_id,
- CASE WHEN f.field_id='1596476' THEN a.custom->>'text' END AS f_097_novoe_znachenie_polya,
+ CASE WHEN f.field_id IN ('1596476','2302385') THEN a.custom->>'text' END AS f_097_novoe_znachenie_polya,
  CASE WHEN f.field_id IN ('2302383','2302385') THEN a.custom->>'enum_id' END AS f_097_novoe_znachenie_polya_id,
  b.status->>'pipeline_id' AS f_098_predydushchaya_voronka_id,
  a.status->>'pipeline_id' AS f_099_novaya_voronka_id,
  s.raw_payload->>'type' AS source_event_type,
+ (b.custom IS NOT NULL) AS projection_old_custom_present,
+ (a.custom IS NOT NULL) AS projection_new_custom_present,
  (jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_before[*].custom_field_value'))>1 OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_after[*].custom_field_value'))>1 OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_before[*].lead_status'))>1 OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_after[*].lead_status'))>1 OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_before[*].responsible_user'))>1 OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_after[*].responsible_user'))>1) AS projection_ambiguous
  FROM public.source_records s
  CROSS JOIN LATERAL (SELECT
