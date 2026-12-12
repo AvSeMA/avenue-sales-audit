@@ -12,7 +12,9 @@ import os
 import re
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
+from .sales_history_coverage import reconcile_history
 from typing import Any, Mapping, Sequence
 
 from .calculations import Period
@@ -59,9 +61,8 @@ class RestrictedPostgresReader:
         try:
             self.conn.read_only = True
             self.conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
-            self.conn.execute("SET LOCAL ROLE avenue_math_reader")
-            role = self.conn.execute("SELECT current_user AS role").fetchone()
-            if role["role"] != "avenue_math_reader":
+            role = self.conn.execute("SELECT current_user AS role, rolbypassrls, rolsuper, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname=current_user").fetchone()
+            if role["role"] != "avenue_math_login" or any(role[k] for k in ("rolbypassrls","rolsuper","rolcreatedb","rolcreaterole")):
                 raise SalesDataUnavailable("Unexpected math reader role")
         except Exception:
             self.conn.close()
@@ -78,7 +79,7 @@ class RestrictedPostgresReader:
                 raise SalesDataUnavailable("Unsupported source query")
             query = sql.SQL("SELECT * FROM public.{} ORDER BY record_id").format(sql.Identifier(table))
         elif schema == "public" and table == "source_records":
-            query = sql.SQL("SELECT record_id,section_id,record_kind,external_record_id,is_deleted FROM public.source_records WHERE section_id IN (2,3) AND record_kind='leads' ORDER BY record_id")
+            query = sql.SQL("SELECT record_id,section_id,record_kind,external_record_id,is_deleted,record_key FROM public.source_records WHERE section_id IN (2,3) AND record_kind='leads' ORDER BY record_id")
         elif schema == "analytics" and table == "sales_publication_state":
             query = sql.SQL("SELECT * FROM analytics.sales_publication_state WHERE state_id=1")
         else:
@@ -126,6 +127,8 @@ def _coverage_start(value: Any) -> datetime | None:
     """Parse either a DB date or timestamp as midnight Samara when date-only."""
     if value in (None, ""):
         return None
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return datetime(value.year, value.month, value.day, tzinfo=SALES_COVERAGE_START.tzinfo)
     if isinstance(value, str) and len(value) == 10:
         try:
             year, month, day = (int(part) for part in value.split("-"))
@@ -168,6 +171,9 @@ def _identity_maps(rows: Sequence[Mapping[str, Any]]) -> tuple[dict[str, str], d
     for row in rows:
         internal = row.get("record_id")
         external = row.get("external_record_id")
+        if row.get("section_id") == 3 and external in (None, ""):
+            match = re.fullmatch(r"leads:([0-9]+)", str(row.get("record_key") or ""))
+            external = match.group(1) if match else None
         if internal is None or external in (None, ""):
             continue
         key = str(external)
@@ -194,7 +200,7 @@ def _values_at(
         changed_at = row.get("f_085_data_i_vremya_izmeneniya_at")
         if changed_at and _dt(changed_at, "custom-field change timestamp") > at:
             later_changes.append(row)
-    for row in sorted(later_changes, key=lambda item: item.get("f_085_data_i_vremya_izmeneniya_at") or "", reverse=True):
+    for row in sorted(later_changes, key=lambda item: _dt(item.get("f_085_data_i_vremya_izmeneniya_at"), "history timestamp"), reverse=True):
         before_id = row.get("f_096_predydushchee_znachenie_polya_id")
         before_value = row.get("f_096_predydushchee_znachenie_polya")
         state = _json_values(before_id if before_id not in (None, "") else before_value)
@@ -217,7 +223,7 @@ def _area_at(
         changed_at = row.get("f_085_data_i_vremya_izmeneniya_at")
         if changed_at and _dt(changed_at, "area change timestamp") > at:
             later_changes.append(row)
-    for row in sorted(later_changes, key=lambda item: item.get("f_085_data_i_vremya_izmeneniya_at") or "", reverse=True):
+    for row in sorted(later_changes, key=lambda item: _dt(item.get("f_085_data_i_vremya_izmeneniya_at"), "history timestamp"), reverse=True):
         value = row.get("f_096_predydushchee_znachenie_polya")
     return value
 
@@ -227,15 +233,27 @@ def _owner_at(deal_row: Mapping[str, Any], deal_history: Sequence[Mapping[str, A
     owner = deal_row.get("f_027_id_otvetstvennogo_menedzhera")
     owner = str(owner) if owner not in (None, "") else None
     later_changes = []
+    times = set()
     for row in deal_history:
-        changed_at = row.get("f_085_data_i_vremya_izmeneniya_at")
         old_owner = row.get("f_089_predydushchiy_otvetstvennyy_id")
         new_owner = row.get("f_090_novyy_otvetstvennyy_id")
-        if changed_at and old_owner not in (None, "") and new_owner not in (None, "") and _dt(changed_at, "owner change timestamp") > at:
-            later_changes.append((changed_at, str(old_owner), str(new_owner)))
+        if old_owner in (None, "") and new_owner in (None, ""):
+            if row.get("f_089_predydushchiy_otvetstvennyy") or row.get("f_090_novyy_otvetstvennyy"):
+                return None
+            continue
+        changed_at = _dt(row.get("f_085_data_i_vremya_izmeneniya_at"), "owner change timestamp")
+        if changed_at < at:
+            continue
+        # Same-second transfers cannot be ordered against a stage event
+        # without an independently proven sequence.
+        if changed_at == at or changed_at in times or old_owner in (None, "") or new_owner in (None, ""):
+            return None
+        times.add(changed_at)
+        later_changes.append((changed_at, str(old_owner), str(new_owner)))
     for _, old_owner, new_owner in sorted(later_changes, reverse=True):
-        if owner in (None, new_owner):
-            owner = old_owner
+        if owner != new_owner:
+            return None
+        owner = old_owner
     return owner
 
 
@@ -244,6 +262,7 @@ def normalize_sales_deals(
     *,
     stage_event_map: Mapping[str, str],
     history_complete: bool,
+    _staging_coverage=None,
 ) -> tuple[SalesDeal, ...]:
     """Map approved physical amoCRM tables to the math-layer input contract.
 
@@ -259,7 +278,11 @@ def normalize_sales_deals(
         raise SalesDataUnavailable("amoCRM deal history table is empty; first stage attainment cannot be proven")
     state = snapshot.publication_state
     history_start = _coverage_start(state.get("history_start"))
-    if not history_complete or state.get("status") not in {"ready", "published", "complete"}:
+    if _staging_coverage is not None:
+        history_start = _staging_coverage.start
+        if not _staging_coverage.complete:
+            raise SalesDataUnavailable("independent history reconciliation failed")
+    if not history_complete or (_staging_coverage is None and state.get("status") not in {"ready", "published", "complete"}):
         raise SalesDataUnavailable(
             "sales publication is not marked complete; refusing to turn missing history into zero metrics "
             f"(status={state.get('status')!r})"
@@ -321,7 +344,7 @@ def normalize_sales_deals(
         events: list[SalesStageEvent] = []
         raw_events = sorted(
             history_by_deal.get(deal_id, []),
-            key=lambda item: (item.get("f_085_data_i_vremya_izmeneniya_at") or "", str(item.get("f_083_id_sobytiya_izmeneniya_sdelki") or "")),
+            key=lambda item: (_dt(item.get("f_085_data_i_vremya_izmeneniya_at"), "history timestamp"), str(item.get("f_083_id_sobytiya_izmeneniya_sdelki") or "")),
         )
         for item in raw_events:
             stage_id = item.get("f_088_novyy_etap_id")
@@ -330,11 +353,10 @@ def normalize_sales_deals(
             if not kind or not at:
                 continue
             event_at = _dt(at, "stage event timestamp")
-            owner_id = item.get("f_090_novyy_otvetstvennyy_id")
             events.append(SalesStageEvent(
                 event_type=kind,
                 at=event_at,
-                responsible_id=(str(owner_id) if owner_id not in (None, "") else _owner_at(row, raw_events, event_at)),
+                responsible_id=_owner_at(row, raw_events, event_at),
                 source_event_id=(str(item["f_083_id_sobytiya_izmeneniya_sdelki"])
                                  if item.get("f_083_id_sobytiya_izmeneniya_sdelki") not in (None, "") else None),
             ))
@@ -368,7 +390,7 @@ def normalize_sales_deals(
             deal_id=deal_id,
             pipeline_id=PIPELINE_ID,
             created_at=created_at,
-            created_responsible_id=None,
+            created_responsible_id=_owner_at(row, raw_events, created_at),
             current_budget=row.get("f_024_byudzhet_sdelki"),
             events=tuple(events),
             history_complete=history_complete,
@@ -393,7 +415,7 @@ def compute_sales_dashboard_from_supabase(
     *,
     stage_event_map: Mapping[str, str],
     history_complete: bool,
-    reader: SupabaseRestReader | None = None,
+    reader: RestrictedPostgresReader | None = None,
     cancelled_mapping_confirmed: bool = False,
 ) -> SalesDashboardResult:
     """Load the current source snapshot and invoke the existing math layer."""
@@ -412,3 +434,22 @@ def compute_sales_dashboard_from_supabase(
         pipeline_id=PIPELINE_ID,
         cancelled_mapping_confirmed=cancelled_mapping_confirmed,
     )
+
+
+def normalize_sales_deals_for_staging(snapshot: SalesSourceSnapshot, *,
+        stage_event_map: Mapping[str, str], expected_event_ids: Sequence[str],
+        history_start: datetime, history_end: datetime, manifest_complete: bool):
+    """Prepare unpublished facts only after independent exact-ID reconciliation.
+
+    The manifest must cover all history needed to rewind the source snapshot,
+    including events before the first reporting date where applicable.
+    """
+    coverage = reconcile_history(snapshot.history, expected_ids=expected_event_ids,
+        start=history_start, end=history_end, manifest_complete=manifest_complete)
+    if not coverage.complete:
+        raise SalesDataUnavailable("independent CRM manifest does not match typed history")
+    if any(_dt(row.get("f_085_data_i_vremya_izmeneniya_at"), "history timestamp") >= history_end
+           for row in snapshot.history):
+        raise SalesDataUnavailable("source history extends beyond verified snapshot cutoff")
+    return normalize_sales_deals(snapshot, stage_event_map=stage_event_map,
+        history_complete=True, _staging_coverage=coverage), coverage
