@@ -33,6 +33,7 @@ jobs:
           import os,sys,psycopg
           from urllib.parse import urlsplit,unquote
           from amocrm_collector.storage import CapacityGuard
+          phase="target"
           try:
               u=urlsplit(os.environ["DATABASE_URL"])
               host=u.hostname or ""
@@ -40,12 +41,17 @@ jobs:
               ref="yhiigmcaejbkeqprzyvi"
               if u.path!="/postgres" or u.port!=5432 or not ((host.endswith(".pooler.supabase.com") and user=="avenue_amocrm."+ref) or (host=="db."+ref+".supabase.co" and user=="avenue_amocrm")):
                   raise RuntimeError("unexpected db target")
-              with psycopg.connect(host=host,port=5432,user=user,password=unquote(u.password or ""),dbname="postgres",sslmode="require",options="-c default_transaction_read_only=on",autocommit=True,connect_timeout=12) as db:
+              phase="login"
+              with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require",connect_timeout=12) as db:
+                  db.read_only=True
+                  phase="identity"
                   if db.execute("SELECT current_user,current_setting('transaction_read_only')").fetchone()!=("avenue_amocrm","on"):
                       raise RuntimeError("unexpected db identity")
+                  phase="capacity"
                   CapacityGuard(db).check(force=True)
+                  db.rollback()
                   print("PASS: actual restricted collector role can read database capacity; no writes")
           except Exception as exc:
-              print("FAIL:",type(exc).__name__,getattr(exc,"sqlstate",None) or "-",file=sys.stderr)
+              print("FAIL:",phase,type(exc).__name__,getattr(exc,"sqlstate",None) or "-",file=sys.stderr)
               sys.exit(1)
           PY
