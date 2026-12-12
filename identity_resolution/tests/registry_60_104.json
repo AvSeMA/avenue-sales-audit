@@ -1,0 +1,388 @@
+[
+  {
+    "section_id": 20,
+    "source_field_number": "60",
+    "storage_table": "src_20_radist_4_dannye_besedy_amocrm",
+    "physical_columns": {
+      "value": "f_060_id_besedy_amocrm_talk_id"
+    }
+  },
+  {
+    "section_id": 20,
+    "source_field_number": "61",
+    "storage_table": "src_20_radist_4_dannye_besedy_amocrm",
+    "physical_columns": {
+      "value": "f_061_id_chata_amocrm"
+    }
+  },
+  {
+    "section_id": 20,
+    "source_field_number": "62",
+    "storage_table": "src_20_radist_4_dannye_besedy_amocrm",
+    "physical_columns": {
+      "value": "f_062_id_kontakta_svyazannogo_s_besedoy"
+    }
+  },
+  {
+    "section_id": 20,
+    "source_field_number": "63",
+    "storage_table": "src_20_radist_4_dannye_besedy_amocrm",
+    "physical_columns": {
+      "value": "f_063_id_sdelki_svyazannoy_s_besedoy"
+    }
+  },
+  {
+    "section_id": 20,
+    "source_field_number": "64",
+    "storage_table": "src_20_radist_4_dannye_besedy_amocrm",
+    "physical_columns": {
+      "date": "f_064_data_i_vremya_sozdaniya_besedy_date",
+      "timestamp": "f_064_data_i_vremya_sozdaniya_besedy_at"
+    }
+  },
+  {
+    "section_id": 20,
+    "source_field_number": "65",
+    "storage_table": "src_20_radist_4_dannye_besedy_amocrm",
+    "physical_columns": {
+      "date": "f_065_data_i_vremya_poslednego_izmeneniy_date",
+      "timestamp": "f_065_data_i_vremya_poslednego_izmeneniy_at"
+    }
+  },
+  {
+    "section_id": 20,
+    "source_field_number": "66",
+    "storage_table": "src_20_radist_4_dannye_besedy_amocrm",
+    "physical_columns": {
+      "date": "f_066_data_i_vremya_zakrytiya_besedy_date",
+      "timestamp": "f_066_data_i_vremya_zakrytiya_besedy_at"
+    }
+  },
+  {
+    "section_id": 20,
+    "source_field_number": "67",
+    "storage_table": "src_20_radist_4_dannye_besedy_amocrm",
+    "physical_columns": {
+      "display_name": "f_067_status_besedy",
+      "reference_id": "f_067_status_besedy_id"
+    }
+  },
+  {
+    "section_id": 20,
+    "source_field_number": "68",
+    "storage_table": "src_20_radist_4_dannye_besedy_amocrm",
+    "physical_columns": {
+      "display_name": "f_068_istochnik_besedy",
+      "reference_id": "f_068_istochnik_besedy_id"
+    }
+  },
+  {
+    "section_id": 20,
+    "source_field_number": "69",
+    "storage_table": "src_20_radist_4_dannye_besedy_amocrm",
+    "physical_columns": {
+      "value": "f_069_id_sobytiya_vhodyashchego_soobshch"
+    }
+  },
+  {
+    "section_id": 20,
+    "source_field_number": "70",
+    "storage_table": "src_20_radist_4_dannye_besedy_amocrm",
+    "physical_columns": {
+      "value": "f_070_id_sobytiya_ishodyashchego_soobshc"
+    }
+  },
+  {
+    "section_id": 20,
+    "source_field_number": "71",
+    "storage_table": "src_20_radist_4_dannye_besedy_amocrm",
+    "physical_columns": {
+      "display_name": "f_071_sposob_sopostavleniya_soobshcheniy",
+      "reference_id": "f_071_sposob_sopostavleniya_soobshcheniy_id"
+    }
+  },
+  {
+    "section_id": 20,
+    "source_field_number": "72",
+    "storage_table": "src_20_radist_4_dannye_besedy_amocrm",
+    "physical_columns": {
+      "value": "f_072_dostovernost_svyazi_soobshcheniya"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "73",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "value": "f_073_id_sdelki"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "74",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_074_nazvanie_sdelki",
+      "reference_id": "f_074_nazvanie_sdelki_id"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "75",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "value": "f_075_id_voronki"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "76",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_076_nazvanie_voronki",
+      "reference_id": "f_076_nazvanie_voronki_id"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "77",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "date": "f_077_data_i_vremya_sozdaniya_sdelki_date",
+      "timestamp": "f_077_data_i_vremya_sozdaniya_sdelki_at"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "78",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "date": "f_078_data_i_vremya_zakrytiya_sdelki_date",
+      "timestamp": "f_078_data_i_vremya_zakrytiya_sdelki_at"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "79",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_079_tekushchiy_etap_sdelki",
+      "reference_id": "f_079_tekushchiy_etap_sdelki_id"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "80",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_080_etap_sdelki_na_moment_soobshcheniy",
+      "reference_id": "f_080_etap_sdelki_na_moment_soobshcheniy_id"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "81",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "date": "f_081_data_i_vremya_perehoda_na_etap_date",
+      "timestamp": "f_081_data_i_vremya_perehoda_na_etap_at"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "82",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "value": "f_082_byudzhet_sdelki"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "83",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_083_vid_uborki",
+      "reference_id": "f_083_vid_uborki_id"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "84",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_084_ploshchad_pomeshcheniya",
+      "reference_id": "f_084_ploshchad_pomeshcheniya_id"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "85",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "date": "f_085_data_uborki_date",
+      "timestamp": "f_085_data_uborki_at"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "86",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_086_vremya_uborki",
+      "reference_id": "f_086_vremya_uborki_id"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "87",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_087_prichina_zakrytiya_sdelki",
+      "reference_id": "f_087_prichina_zakrytiya_sdelki_id"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "88",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_088_rezultat_sdelki",
+      "reference_id": "f_088_rezultat_sdelki_id"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "89",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "value": "f_089_nalichie_otkrytoy_sdelki_na_moment"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "90",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_090_kolichestvo_otkrytyh_sdelok_na_mom",
+      "reference_id": "f_090_kolichestvo_otkrytyh_sdelok_na_mom_id"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "91",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_091_kolichestvo_uspeshnyh_sdelok_za_pr",
+      "reference_id": "f_091_kolichestvo_uspeshnyh_sdelok_za_pr_id"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "92",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "value": "f_092_id_posledney_uspeshnoy_sdelki"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "93",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "date": "f_093_data_posledney_uspeshnoy_sdelki_date",
+      "timestamp": "f_093_data_posledney_uspeshnoy_sdelki_at"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "94",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "value": "f_094_id_posledney_zakrytoy_sdelki"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "95",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "value": "f_095_kolichestvo_dney_s_posledney_uspes"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "96",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "value": "f_096_kolichestvo_dney_do_uborki"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "97",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "value": "f_097_kolichestvo_dney_posle_uborki"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "98",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "value": "f_098_ishodnyy_id_sdelki_svyazannoy_s_so"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "99",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "value": "f_099_itogovyy_id_sdelki_vybrannoy_algor"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "100",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_100_sposob_sopostavleniya_so_sdelkoy",
+      "reference_id": "f_100_sposob_sopostavleniya_so_sdelkoy_id"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "101",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "value": "f_101_dostovernost_sopostavleniya_so_sde"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "102",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_102_alternativnye_sdelki_kandidaty",
+      "reference_id": "f_102_alternativnye_sdelki_kandidaty_id"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "103",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_103_prichina_otsutstviya_svyazi_so_sde",
+      "reference_id": "f_103_prichina_otsutstviya_svyazi_so_sde_id"
+    }
+  },
+  {
+    "section_id": 21,
+    "source_field_number": "104",
+    "storage_table": "src_21_radist_5_dannye_sdelki_amocrm",
+    "physical_columns": {
+      "display_name": "f_104_prinadlezhnost_soobshcheniya_voron",
+      "reference_id": "f_104_prinadlezhnost_soobshcheniya_voron_id"
+    }
+  }
+]
