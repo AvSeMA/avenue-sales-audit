@@ -16,7 +16,7 @@ CREATE TABLE public.ingestion_runs(run_id bigint PRIMARY KEY,source_name text,st
 INSERT INTO public.ingestion_runs VALUES
  (1,'amoCRM','2026-12-11 08:00Z','2026-12-11 08:01Z','succeeded',20,18,'{"skipped":2}'),
  (2,'amocrm','2026-12-12 08:00Z','2026-12-12 08:01Z','failed',3,1,'{}'),
- (3,'onlinePBX','2026-12-12 08:00Z',NULL,'running',2,1,'{}');
+ (3,'onlinePBX','2026-12-12 08:00Z',NULL,'running',2,1,'{"skipped":2.0}');
 CREATE TABLE public.ingestion_checkpoints(source_name text,stream_name text,checkpoint_value text,updated_at timestamptz);
 INSERT INTO public.ingestion_checkpoints VALUES('amoCRM','full:2026-11-01:events','synthetic-private-cursor','2026-12-12 09:00Z');
 CREATE TABLE public.ingestion_quarantine(quarantine_id bigint PRIMARY KEY,source_name text,stream_name text,reason text,raw_payload jsonb,external_record_id text,detected_at timestamptz,resolved_at timestamptz,resolution_note text,ingestion_run_id bigint);

@@ -31,6 +31,8 @@ BEGIN
      OR r->>'skipped' IS NOT NULL OR r->>'quarantined' IS DISTINCT FROM '2'
      OR r#>>'{checkpoint,value_status}' IS DISTINCT FROM 'redacted'
      OR r#>>'{checkpoint,checkpoint_value}' IS NOT NULL THEN RAISE EXCEPTION 'collector'; END IF;
+  SELECT item INTO r FROM jsonb_array_elements(s->'collectors') item WHERE item->>'source_name'='onlinepbx';
+  IF r->>'status' IS DISTINCT FROM 'in_progress' OR r->>'skipped' IS DISTINCT FROM '2' THEN RAISE EXCEPTION 'numeric skipped'; END IF;
   SELECT item INTO r FROM jsonb_array_elements(s->'reconciliation') item WHERE item->>'section_id'='1';
   IF r->>'raw_count' IS DISTINCT FROM '1' OR r->>'typed_count_kind' IS DISTINCT FROM 'unknown'
      OR r->>'typed_count' IS NOT NULL THEN RAISE EXCEPTION 'unknown estimate'; END IF;

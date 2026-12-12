@@ -104,8 +104,7 @@ BEGIN
         WHEN r.section_id BETWEEN 17 AND 25 THEN 'radist'
         WHEN r.section_id BETWEEN 26 AND 32 THEN 'summari'
         WHEN r.section_id=33 THEN 'onlinepbx' ELSE 'other' END,
-      'storage_table',CASE WHEN r.storage_table ~ '^src_[0-9]{2}_[a-z0-9_]+$'
-        AND left(r.storage_table,7)='src_' || lpad(r.section_id::text,2,'0') || '_' THEN r.storage_table ELSE NULL END,
+      'storage_table',CASE WHEN r.oid IS NOT NULL THEN r.storage_table ELSE NULL END,
       'raw_count',r.raw_count,'raw_count_kind','exact',
       'typed_count',typed_count,'typed_count_kind',typed_kind,
       'observed_start',r.observed_start,'observed_end',r.observed_end));
@@ -136,7 +135,7 @@ BEGIN
       CASE WHEN jsonb_typeof(r.details->'skipped')='number' THEN
         CASE WHEN (r.details->>'skipped')::numeric BETWEEN 0 AND 9007199254740991
           AND trunc((r.details->>'skipped')::numeric)=(r.details->>'skipped')::numeric
-          THEN (r.details->>'skipped')::bigint ELSE NULL END ELSE NULL END AS skipped,
+          THEN (r.details->>'skipped')::numeric::bigint ELSE NULL END ELSE NULL END AS skipped,
       ls.last_success_at,avenue_quality_private_v1.freshness(ls.last_success_at,s.max_age_seconds,statement_timestamp()) AS freshness,
       CASE WHEN r.run_id IS NULL THEN NULL ELSE (SELECT count(*) FROM public.ingestion_quarantine q WHERE q.ingestion_run_id=r.run_id) END AS quarantined,
       (SELECT count(*) FROM public.ingestion_quarantine q WHERE lower(q.source_name)=s.source_name AND q.resolved_at IS NULL) AS open_quarantined,
@@ -238,4 +237,24 @@ GRANT EXECUTE ON FUNCTION avenue_quality_private_v1.summary(uuid,boolean) TO ser
 GRANT EXECUTE ON FUNCTION avenue_quality_private_v1.quarantine(uuid,integer,integer) TO service_role;
 GRANT EXECUTE ON FUNCTION analytics.get_data_quality_summary_v1(uuid,boolean) TO service_role;
 GRANT EXECUTE ON FUNCTION analytics.get_quarantine_errors_v1(uuid,integer,integer) TO service_role;
+-- Fail closed if unexpected default ACLs or inherited client permissions exist.
+DO $
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))) acl
+    WHERE (n.nspname='avenue_quality_private_v1' OR
+      (n.nspname='analytics' AND p.proname IN ('get_data_quality_summary_v1','get_quarantine_errors_v1')))
+      AND acl.privilege_type='EXECUTE'
+      AND acl.grantee NOT IN (p.proowner,'service_role'::regrole)
+  ) OR has_function_privilege('anon','analytics.get_data_quality_summary_v1(uuid,boolean)','EXECUTE')
+    OR has_function_privilege('anon','analytics.get_quarantine_errors_v1(uuid,integer,integer)','EXECUTE')
+    OR has_function_privilege('authenticated','analytics.get_data_quality_summary_v1(uuid,boolean)','EXECUTE')
+    OR has_function_privilege('authenticated','analytics.get_quarantine_errors_v1(uuid,integer,integer)','EXECUTE')
+    OR has_schema_privilege('anon','avenue_quality_private_v1','USAGE')
+    OR has_schema_privilege('authenticated','avenue_quality_private_v1','USAGE') THEN
+    RAISE EXCEPTION 'P1-10 unexpected ACL; review role grants before rollout';
+  END IF;
+END $;
 COMMIT;
