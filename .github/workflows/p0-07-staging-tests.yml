@@ -89,7 +89,7 @@ jobs:
           set +x
           python - <<'PY'
           import os,sys
-          from math_layer.sales_data_adapter import RestrictedPostgresReader,load_sales_source_snapshot,_identity_maps
+          from math_layer.sales_data_adapter import RestrictedPostgresReader,load_sales_source_snapshot,_identity_maps,SalesDataUnavailable
           reader=None
           try:
               reader=RestrictedPostgresReader(os.environ["MATH_DATABASE_URL"])
@@ -100,7 +100,7 @@ jobs:
                   raise RuntimeError("empty or unmapped sources")
               print(f"PASS: actual restricted reader; deals={len(snapshot.deals)}; mapped custom projections={mapped}; history={len(snapshot.history)}; no publication")
           except Exception as exc:
-              print("FAIL: restricted reader",type(exc).__name__,getattr(exc,"sqlstate",None) or "-",file=sys.stderr)
+              print("FAIL: restricted reader",str(exc) if isinstance(exc,SalesDataUnavailable) else type(exc).__name__,getattr(exc,"sqlstate",None) or "-",file=sys.stderr)
               sys.exit(1)
           finally:
               if reader is not None: reader.close()
