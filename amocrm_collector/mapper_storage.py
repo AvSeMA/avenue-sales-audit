@@ -331,7 +331,7 @@ def _map_history_event(entity: str, raw: dict[str, Any], put) -> None:
                 break
 
     pair("old_responsible_user_id", "new_responsible_user_id", "responsible_user", "responsible_user_id")
-    pair("old_name", "new_name", "name", "lead_name", "contact_name")
+    pair("old_name", "new_name", "name", "lead_name", "contact_name", "name_field_value")
     pair("old_field_value", "new_field_value", "custom_field_value", "field_value", "value")
     pair("old_deadline", "new_deadline", "task_deadline", "complete_till", "deadline")
     pair("old_text", "new_text", "task", "text")
@@ -341,6 +341,10 @@ def _map_history_event(entity: str, raw: dict[str, Any], put) -> None:
     if entity == "events_lead":
         pair("old_stage_id", "new_stage_id", "lead_status", "status")
         pair("old_budget", "new_budget", "price", "budget")
+        for field, side_data in (("old_budget", before), ("new_budget", after)):
+            sale = side_data.get("sale_field_value")
+            if isinstance(sale, Mapping) and sale.get("sale") is not None:
+                put(field, sale["sale"])
         for side_name, side_data in (("old_pipeline_id", before), ("new_pipeline_id", after)):
             status = side_data.get("lead_status")
             if isinstance(status, Mapping) and status.get("pipeline_id") is not None:
