@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .mapper import MappedRecord, map_record
 
@@ -516,7 +517,14 @@ def _doc_values(record: MappedRecord, section_id: int) -> dict[int, Any]:
                     continue
                 number = _LEAD_AMOCRM_FIELD_NUMBERS.get(str(field.get("field_id", "")))
                 if number is not None:
-                    values[number] = _custom_field_value(field)
+                    if number in {44,45}:
+                        items = [item for item in _items(field.get("values")) if isinstance(item, Mapping)]
+                        labels = [item["value"] for item in items if item.get("value") is not None]
+                        ids = [str(item["enum_id"]) for item in items if item.get("enum_id") is not None]
+                        values[number] = {"display_name":labels or None,
+                                          "reference_id":ids if len(ids)==len(items) and items else None}
+                    else:
+                        values[number] = _custom_field_value(field)
     elif entity == "tasks":
         etype = str(fields.get("entity_type") or raw.get("entity_type") or "").lower()
         entity_id = fields.get("entity_id") or raw.get("entity_id")
@@ -585,6 +593,34 @@ def _doc_values(record: MappedRecord, section_id: int) -> dict[int, Any]:
 
     # Resolve any projected field aliases for source sections 4, 5, and 9.
     return values
+
+
+def _projection_roles(spec: Mapping[str, str]) -> tuple[str, ...]:
+    if "value" in spec:
+        return ("value",)
+    return tuple(role for role in ("timestamp", "date", "original", "normalized", "display_name", "reference_id") if role in spec)
+
+
+def _projection_value(value: Any, role: str) -> Any:
+    """Registry storage roles are independent; preserve scalars and explicit IDs."""
+    if role in {"timestamp", "date"}:
+        raw = value.get("timestamp") if isinstance(value, Mapping) else value
+        dt = _source_timestamp(raw)
+        return (dt if role == "timestamp" else dt.astimezone(ZoneInfo("Europe/Samara")).date()) if dt else None
+    if isinstance(value, Mapping):
+        if role in value:
+            return value[role]
+        if role == "value":
+            if "reference_id" in value or "display_name" in value:
+                return value.get("reference_id", value.get("display_name"))
+            return dict(value)
+        return None
+    if role in {"value", "original", "display_name"}:
+        return value
+    if role == "normalized" and isinstance(value, str):
+        return value.strip().casefold()
+    # Do not infer an ID from a free-form display label or normalize a list.
+    return None
 
 
 class AmoCRMMapperStore:
@@ -674,7 +710,8 @@ class AmoCRMMapperStore:
             return None
         dtype = self.table_types.get((table, column))
         if dtype == "jsonb":
-            return value
+            from psycopg.types.json import Jsonb
+            return Jsonb(value)
         if isinstance(value, (list, dict)):
             if dtype in {"text", "character varying"}:
                 return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -944,30 +981,20 @@ class AmoCRMMapperStore:
             spec = self.metadata.get((section_id, number))
             if spec is None:
                 raise RuntimeError(f"Поле {number} отсутствует в field_registry section={section_id}")
-            if "value" in spec:
-                roles = ("value",)
-            elif "timestamp" in spec and "date" in spec:
-                roles = ("timestamp", "date")
-            elif "original" in spec and "normalized" in spec:
-                roles = ("original", "normalized")
-            else:
-                roles = tuple(role for role in ("display_name", "reference_id") if role in spec)[:1]
-            for role in roles:
+            for role in _projection_roles(spec):
                 column = self._column_for(section_id, number, role)
-                if column:
-                    role_value = value.get(role) if isinstance(value, Mapping) else (value if role == "display_name" else None)
-                    if role == "display_name" and isinstance(value, Mapping) and role_value is None and value.get("reference_id") is not None:
-                        lookup = _REFERENCE_LOOKUPS.get((section_id, number))
-                        if lookup:
-                            role_value = self._reference_label(*lookup, value["reference_id"])
-                    if role_value is None:
-                        continue
-                    if role == "date" and value is not None:
-                        timestamp_value = value.get("timestamp") if isinstance(value, Mapping) else value
-                        role_value = str(timestamp_value)[:10]
-                    elif role == "normalized" and value is not None:
-                        role_value = str(value).strip().casefold()
-                    payload[column] = self._coerce(table, column, role_value)
+                if not column:
+                    continue
+                role_value = _projection_value(value, role)
+                if role == "display_name" and isinstance(value, Mapping) and role_value is None and value.get("reference_id") is not None:
+                    lookup = _REFERENCE_LOOKUPS.get((section_id, number))
+                    if lookup:
+                        role_value = self._reference_label(*lookup, value["reference_id"])
+                if role_value is None:
+                    continue
+                coerced = self._coerce(table, column, role_value)
+                if coerced is not None:
+                    payload[column] = coerced
         payload["section_id"] = section_id
         if identity_column == "record_id":
             # These sections are projections without a dedicated API identity
