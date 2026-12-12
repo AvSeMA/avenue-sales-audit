@@ -311,6 +311,41 @@ def _projected_service_ids_at(row, column, present_key, *, deal_history, field_i
     return ids
 
 
+def _projected_additional_text_at(row, *, deal_history, at, aliases):
+    from .sales_methodology import classify_additional_services, normalize_label
+    current = _json_values(row.get("f_045_dopolnitelnye_uslugi"))
+    if row.get("projection_additional_present") and not current:
+        return None
+    changes = []
+    for event in deal_history:
+        if str(event.get("f_095_id_izmenennogo_polzovatelskogo_pol") or "") != "2302385":
+            continue
+        changed = _dt(event.get("f_085_data_i_vremya_izmeneniya_at"), "additional service timestamp")
+        if changed == at:
+            return None
+        if changed > at:
+            changes.append((changed,event))
+    if len({t for t,_ in changes}) != len(changes):
+        return None
+    def normalized(values):
+        return sorted(normalize_label(v) for v in values if normalize_label(v))
+    for _,event in sorted(changes,key=lambda pair:pair[0],reverse=True):
+        if event.get("projection_ambiguous"):
+            return None
+        old_text=event.get("f_096_predydushchee_znachenie_polya")
+        new_text=event.get("f_097_novoe_znachenie_polya")
+        # A present but unprojectable text value is unknown, not cleared.
+        if (event.get("projection_old_custom_present") and old_text is None or
+            event.get("projection_new_custom_present") and new_text is None):
+            return None
+        old=[] if old_text is None else [str(old_text)]
+        new=[] if new_text is None else [str(new_text)]
+        if normalized(current) != normalized(new):
+            return None
+        current=old
+    return classify_additional_services(current, aliases)
+
+
 def _validate_projected_history(history):
     for row in history:
         if "source_event_type" not in row:
@@ -330,6 +365,7 @@ def normalize_sales_deals(
     stage_event_map: Mapping[str, str],
     history_complete: bool,
     _staging_coverage=None,
+    additional_service_aliases: Mapping[str,str] | None = None,
 ) -> tuple[SalesDeal, ...]:
     """Map approved physical amoCRM tables to the math-layer input contract.
 
@@ -442,8 +478,7 @@ def normalize_sales_deals(
             if field_row.get("projection_v1"):
                 primary_ids = _projected_service_ids_at(field_row,"f_044_osnovnaya_usluga","projection_primary_present",
                     deal_history=history_for_deal,field_id="2302383",at=won_event.at)
-                additional_ids = _projected_service_ids_at(field_row,"f_045_dopolnitelnye_uslugi","projection_additional_present",
-                    deal_history=history_for_deal,field_id="2302385",at=won_event.at)
+                additional_ids = _projected_additional_text_at(field_row,deal_history=history_for_deal,at=won_event.at,aliases=additional_service_aliases or {})
             else:
                 primary_ids = _values_at(
                     field_row.get("f_044_osnovnaya_usluga"), field_row.get("f_044_osnovnaya_usluga_id"),
@@ -495,7 +530,8 @@ def compute_sales_dashboard_from_supabase(
     stage_event_map: Mapping[str, str],
     history_complete: bool,
     reader: RestrictedPostgresReader | None = None,
-    cancelled_mapping_confirmed: bool = False,
+    cancelled_mapping_confirmed: bool = True,
+    additional_service_aliases: Mapping[str,str] | None = None,
 ) -> SalesDashboardResult:
     """Load the current source snapshot and invoke the existing math layer."""
     db = reader or ReadOnlyProjectionReader(os.environ.get("MATH_DATABASE_URL", ""))
@@ -506,6 +542,7 @@ def compute_sales_dashboard_from_supabase(
             db.close()
     normalized = normalize_sales_deals(
         snapshot, stage_event_map=stage_event_map, history_complete=history_complete,
+        additional_service_aliases=additional_service_aliases,
     )
     return compute_sales_dashboard(
         normalized,
@@ -517,7 +554,8 @@ def compute_sales_dashboard_from_supabase(
 
 def normalize_sales_deals_for_staging(snapshot: SalesSourceSnapshot, *,
         stage_event_map: Mapping[str, str], expected_event_ids: Sequence[str],
-        history_start: datetime, history_end: datetime, manifest_complete: bool):
+        history_start: datetime, history_end: datetime, manifest_complete: bool,
+        additional_service_aliases: Mapping[str,str] | None = None):
     """Prepare unpublished facts only after independent exact-ID reconciliation.
 
     The manifest must cover all history needed to rewind the source snapshot,
@@ -531,4 +569,5 @@ def normalize_sales_deals_for_staging(snapshot: SalesSourceSnapshot, *,
            for row in snapshot.history):
         raise SalesDataUnavailable("source history extends beyond verified snapshot cutoff")
     return normalize_sales_deals(snapshot, stage_event_map=stage_event_map,
-        history_complete=True, _staging_coverage=coverage), coverage
+        history_complete=True, _staging_coverage=coverage,
+        additional_service_aliases=additional_service_aliases), coverage
