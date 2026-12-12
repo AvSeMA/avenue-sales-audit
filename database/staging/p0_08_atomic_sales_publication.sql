@@ -102,7 +102,7 @@ begin
          sum(e.current_budget) filter (where e.area_m2 > 0 and e.current_budget is not null and e.primary_service_id is not null),
          p_version, now()
   from analytics.fact_sales_events e
-  where e.data_version=p_version and e.event_date between p_date_from and p_date_to and e.data_quality_status='verified' and e.is_inferred_event=false
+  where e.data_version=p_version and e.event_date between p_date_from and p_date_to and e.data_quality_status='verified'
   group by e.event_date, e.manager_id, e.event_type, e.primary_service_id, e.source_id, e.sales_direction;
 
   get diagnostics refreshed_rows = row_count;
@@ -148,6 +148,20 @@ begin
     (x->>'event_date')::date not between p_history_start and p_history_end) then
    raise exception 'invalid_candidate_events';
  end if;
+ -- Inferred booking/completion must point to a later-stage fact at the same
+ -- timestamp and owner. No inferred cancellation, loss or success is allowed.
+ if exists(select 1 from jsonb_array_elements(p_events) i
+   where (i->>'is_inferred_event')::boolean is true and (
+     i->>'event_type' not in ('booked','completed')
+     or nullif(i->>'source_event_id','') is null
+     or not exists(select 1 from jsonb_array_elements(p_events) e
+       where e->>'deal_id'=i->>'deal_id'
+         and (e->>'event_at')::timestamptz=(i->>'event_at')::timestamptz
+         and e->>'manager_id' is not distinct from i->>'manager_id'
+         and e->>'source_event_id'=i->>'source_event_id'
+         and (e->>'is_inferred_event')::boolean is false
+         and (e->>'event_type'='won' or (i->>'event_type'='booked' and e->>'event_type'='completed'))
+     ))) then raise exception 'unproven_inferred_event'; end if;
  -- Incoming sales_event_id is a candidate-local positive key, never a database ID.
  if exists(select 1 from jsonb_array_elements(p_events) x
            where (x->>'sales_event_id')::bigint is null or (x->>'sales_event_id')::bigint<=0)
@@ -187,7 +201,7 @@ begin
  end if;
  mc:=analytics.build_sales_daily_candidate(p_history_start,p_history_end,n);
  if (select coalesce(sum(deals_count),0) from analytics.mart_sales_daily where data_version=n)
-    <> (select count(*) from analytics.fact_sales_events where data_version=n and data_quality_status='verified' and not is_inferred_event) then
+    <> (select count(*) from analytics.fact_sales_events where data_version=n and data_quality_status='verified') then
    raise exception 'candidate_mart_count_mismatch';
  end if;
  insert into analytics.publication_runs values(n,v,p_code_sha,p_calculation_version,p_watermark,fp,
@@ -232,7 +246,7 @@ with state as (
          p_filters->>'sales_direction' as sales_direction
 ), current_rows as (
   select e.* from version_events e cross join filter_values f
-  where e.data_quality_status = 'verified' and e.is_inferred_event = false
+  where e.data_quality_status = 'verified'
     and e.event_type = f.event_type
     and e.event_date between f.date_from and f.date_to
     and (f.manager_id is null or e.manager_id = f.manager_id)
@@ -253,7 +267,7 @@ with state as (
   from filter_values
 ), previous_rows as (
   select e.* from version_events e cross join filter_values f cross join days d
-  where e.data_quality_status = 'verified' and e.is_inferred_event = false
+  where e.data_quality_status = 'verified'
     and e.event_type = f.event_type
     and e.event_date between d.previous_from and d.previous_to
     and (f.manager_id is null or e.manager_id = f.manager_id)
@@ -298,7 +312,7 @@ with state as (
          sum(current_budget) budget_sum,
          count(current_budget)::bigint known_budget_count
   from version_events e cross join filter_values f
-  where e.data_quality_status = 'verified' and e.is_inferred_event = false
+  where e.data_quality_status = 'verified'
     and e.event_date between f.date_from and f.date_to
     and (f.event_type is null or e.event_type = f.event_type)
     and (f.manager_id is null or e.manager_id = f.manager_id)
@@ -379,8 +393,8 @@ with state as (
     'additional_services', coalesce((select jsonb_agg(to_jsonb(ar) order by ar.service_id) from addon_rollup ar),'[]'::jsonb),
     'managers', coalesce((select jsonb_agg(to_jsonb(mr) order by mr.manager_name nulls last, mr.manager_id) from manager_rollup mr),'[]'::jsonb),
     'filter_options', jsonb_build_object(
-      'managers', coalesce((select jsonb_agg(jsonb_build_object('id', x.manager_id, 'label', coalesce(x.manager_name,x.manager_id)) order by x.manager_name nulls last, x.manager_id) from (select distinct manager_id, manager_name from version_events where data_quality_status='verified' and is_inferred_event=false and manager_id is not null) x),'[]'::jsonb),
-      'primary_services', coalesce((select jsonb_agg(jsonb_build_object('id', x.primary_service_id, 'label', coalesce(x.primary_service_name,x.primary_service_id)) order by x.primary_service_name nulls last, x.primary_service_id) from (select distinct primary_service_id, primary_service_name from version_events where data_quality_status='verified' and is_inferred_event=false and primary_service_id is not null) x),'[]'::jsonb),
+      'managers', coalesce((select jsonb_agg(jsonb_build_object('id', x.manager_id, 'label', coalesce(x.manager_name,x.manager_id)) order by x.manager_name nulls last, x.manager_id) from (select distinct manager_id, manager_name from version_events where data_quality_status='verified' and manager_id is not null) x),'[]'::jsonb),
+      'primary_services', coalesce((select jsonb_agg(jsonb_build_object('id', x.primary_service_id, 'label', coalesce(x.primary_service_name,x.primary_service_id)) order by x.primary_service_name nulls last, x.primary_service_id) from (select distinct primary_service_id, primary_service_name from version_events where data_quality_status='verified' and primary_service_id is not null) x),'[]'::jsonb),
       'additional_services', coalesce((select jsonb_agg(jsonb_build_object('id', x.service_id, 'label', coalesce(x.service_name,x.service_id)) order by x.service_name nulls last, x.service_id) from (select distinct service_id, service_name from version_services where service_role='additional') x),'[]'::jsonb),
       'service_directions', coalesce((select jsonb_agg(jsonb_build_object('id', x.service_direction_id, 'label', coalesce(x.service_direction_name,x.service_direction_id)) order by x.service_direction_name nulls last, x.service_direction_id) from (select distinct service_direction_id, service_direction_name from version_events where data_quality_status='verified' and service_direction_id is not null) x),'[]'::jsonb),
       'premises_types', coalesce((select jsonb_agg(jsonb_build_object('id', x.premises_type_id, 'label', coalesce(x.premises_type_name,x.premises_type_id)) order by x.premises_type_name nulls last, x.premises_type_id) from (select distinct premises_type_id, premises_type_name from version_events where data_quality_status='verified' and premises_type_id is not null) x),'[]'::jsonb),
@@ -427,7 +441,7 @@ begin
          e.current_stage_id, e.current_stage_name, e.source_event_id,
          coalesce(e.deal_url, 'https://avenue1.amocrm.ru/leads/detail/' || e.deal_id)
   from version_events e
-  where e.data_quality_status='verified' and e.is_inferred_event=false
+  where e.data_quality_status='verified'
     and e.event_date between (p_filters->>'date_from')::date and (p_filters->>'date_to')::date
     and e.event_type=coalesce(p_filters->>'event_type','won')
     and (p_filters->>'manager_id' is null or e.manager_id=p_filters->>'manager_id')
