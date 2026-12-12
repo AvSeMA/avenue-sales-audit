@@ -16,7 +16,7 @@ from .api import AmoCRMClient
 from .app import (CollectionIncomplete, collect_contact_chats, collect_filtered,
                   lead_relations, related_queries, PHYSICAL_PIPELINE_ID)
 from .date_scope import start_timestamp, HISTORICAL_BUSINESS_RESOURCES
-from .storage import PostgresStore
+from .storage import PostgresStore, CapacityStop
 
 BASE_STAGES = ("leads","contacts","users","lead_custom_fields",
                "contact_custom_fields","pipelines","pipeline_statuses","event_types")
@@ -151,6 +151,9 @@ async def run():
                         results["historical_"+resource]=count
                     except CollectionIncomplete:
                         incomplete.append("historical_"+resource)
+        except CapacityStop as exc:
+            store.finish_run(run_id,"partial",0,{"reason":str(exc),"resources":results,"unavailable":incomplete})
+            raise
         except (TimeoutError,asyncio.CancelledError):
             store.finish_run(run_id,"partial",0,{"reason":"recovery_timeout","resources":results,"unavailable":incomplete})
             raise
