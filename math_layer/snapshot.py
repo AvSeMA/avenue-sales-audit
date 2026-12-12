@@ -77,3 +77,7 @@ def build_snapshot(
         input_fingerprint=input_fingerprint(input_facts),
         metrics=dict(metrics),
     )
+
+
+# Independent full rebuild for P1-02 comparison; existing metadata API unchanged.
+from .incremental import full_rebuild as full_sales_rebuild
