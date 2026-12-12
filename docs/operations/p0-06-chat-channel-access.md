@@ -23,3 +23,6 @@ Sources:
 - https://docs.radist.online/ru/api/v2/podklyucheniya/
 
 Status: BLOCKED on provider-side authorization; no channel configuration or production data modified.
+
+## Reconnection verification — 2026-12-12 07:53 UTC
+Operator reconnected MAX Rassylki. Actions run 48949325840 SUCCESS: 76759, 81082 and 87228 all report good status, each with one integration. Radist channel health 3/3 PASS. The separate amoCRM collector authorization gate remains unverified. No channel settings were changed by the audit.
