@@ -17,6 +17,7 @@ CREATE TABLE analytics.fact_response_episodes (
   channel_id text NOT NULL CHECK (channel_id <> ''),
   sla_status text NOT NULL CHECK (sla_status IN ('met','breached','no_response','ambiguous_excluded','unknown')),
   attempt_status text NOT NULL CHECK (attempt_status IN ('met','breached','no_response','unknown')),
+  attempt_sla_met boolean, -- registry f_125; NULL without confirmed attempt
   coverage_status text NOT NULL CHECK (coverage_status IN ('complete','incomplete','no_data','unavailable')),
   source_record_ids bigint[] NOT NULL CHECK (cardinality(source_record_ids) > 0),
   PRIMARY KEY (data_version, episode_id),
@@ -31,6 +32,10 @@ CREATE TABLE analytics.fact_response_episodes (
   CHECK (attempt_status <> 'breached' OR (attempt_working_seconds IS NOT NULL AND attempt_working_seconds > 300)),
   CHECK (sla_status <> 'no_response' OR first_human_response_at IS NULL),
   CHECK (attempt_status <> 'no_response' OR first_attempt_at IS NULL),
+  CHECK (attempt_sla_met IS NOT DISTINCT FROM CASE
+    WHEN coverage_status = 'complete' AND attempt_status = 'met' THEN true
+    WHEN coverage_status = 'complete' AND attempt_status = 'breached' THEN false
+    ELSE NULL END),
   CHECK (channel_id <> 'unknown' OR coverage_status <> 'complete')
 );
 CREATE INDEX fact_response_episodes_version_started_idx ON analytics.fact_response_episodes (data_version, started_at);

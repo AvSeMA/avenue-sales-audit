@@ -53,8 +53,56 @@ def working_seconds(start_at, end_at, calendar):
     return Decimal(total.days * 86400 + total.seconds) + Decimal(total.microseconds) / 1000000
 
 
-# Deliberately unapproved; never used to assign a production SLA status.
-DEFAULT_CALENDAR = Calendar({d: ((time(9), time(18)),) for d in range(5)})
+# Owner decision P1-08, 2026-12-12: weekdays 09:00–21:00; both weekend
+# days are working. Exact weekend hours and the internal holiday calendar
+# were not supplied. The preview assumes the same hours, but cannot classify SLA.
+WEEKDAY_WINDOWS = ((time(9), time(21)),)
+PROVISIONAL_WEEKEND_WINDOWS = WEEKDAY_WINDOWS
+DEFAULT_CALENDAR = Calendar({d: WEEKDAY_WINDOWS if d < 5 else PROVISIONAL_WEEKEND_WINDOWS
+                             for d in range(7)})
+
+
+def company_calendar(*, valid_from=None, valid_to=None, overrides=None,
+                     weekend_windows=None, internal_calendar_confirmed=False):
+    """Activate only a bounded, explicitly attested company calendar.
+
+    weekend_windows: {5: ((opening, closing), ...), 6: (...)}; explicit hours.
+    overrides: {date: windows}; empty windows close a day, replacement windows
+    model shortened days. An empty dict is valid only if explicitly attested.
+    No statutory-holiday substitution or inferred historical effective date.
+    """
+    weekly = {d: WEEKDAY_WINDOWS for d in range(5)}
+    if weekend_windows is not None:
+        if set(weekend_windows) != {5, 6} or not all(weekend_windows[d] for d in (5, 6)):
+            raise ValueError('explicit working windows required for both weekend days')
+        weekly.update({d: tuple(weekend_windows[d]) for d in (5, 6)})
+    else:
+        weekly.update({d: PROVISIONAL_WEEKEND_WINDOWS for d in (5, 6)})
+    if (valid_from is None) != (valid_to is None) or (valid_from is not None and valid_from > valid_to):
+        raise ValueError('invalid calendar validity interval')
+    if overrides is not None and (valid_from is None or any(not valid_from <= d <= valid_to for d in overrides)):
+        raise ValueError('overrides require dates inside the validity interval')
+    approved = bool(weekend_windows is not None and internal_calendar_confirmed is True
+                    and overrides is not None and valid_from is not None)
+    calendar = Calendar(weekly, {d: tuple(w) for d, w in (overrides or {}).items()},
+                        approved, valid_from, valid_to)
+    # Validate all window definitions even if their dates are not in a query.
+    for d in range(7):
+        list(Calendar(weekly).windows(date(2026, 12, 7) + timedelta(days=d)))
+    for d in calendar.overrides:
+        list(calendar.windows(d))
+    return calendar
+
+
+def attempt_sla_flag(coverage_status, attempt_status):
+    """Registry f_125: only a confirmed first attempt, never live connection.
+
+    An unobserved attempt has no confirmed performer; keep NULL and preserve
+    no_response separately rather than assign a personal violation.
+    """
+    if coverage_status != 'complete':
+        return None
+    return {'met': True, 'breached': False}.get(attempt_status)
 
 
 @dataclass(frozen=True)
@@ -170,6 +218,7 @@ def build_episodes(events, links, *, calendar, as_of, data_version, coverage_sta
             ('no_response' if elapsed > LIMIT else 'unknown'))
         attempt_status = ('met' if attempt_seconds <= LIMIT else 'breached') if attempt_seconds is not None else (
             'no_response' if complete and elapsed > LIMIT else 'unknown')
+        effective_coverage = 'complete' if complete else (coverage_status if coverage_status in ('no_data','unavailable') else 'incomplete')
         result.append(dict(episode_id=sha256(str(first.record_id).encode()).hexdigest(),
             deal_id=first.deal_id, contact_id=first.contact_id, started_at=first.at,
             first_attempt_at=attempt.at if attempt else None,
@@ -178,7 +227,7 @@ def build_episodes(events, links, *, calendar, as_of, data_version, coverage_sta
             manager_id=response.manager_id if response else None,
             attempt_manager_id=attempt.manager_id if attempt else None,
             channel_id=first.channel_id or 'unknown', sla_status=status, attempt_status=attempt_status,
-            coverage_status='complete' if complete else (coverage_status if coverage_status in ('no_data','unavailable') else 'incomplete'),
+            coverage_status=effective_coverage, attempt_sla_met=attempt_sla_flag(effective_coverage, attempt_status),
             data_version=data_version, source_record_ids=[e.record_id for e in ep['incoming']]))
     return result
 
