@@ -1,0 +1,44 @@
+-- P1-08 candidate only. CLI-generated migration and role integration are BLOCKED.
+-- No grants to application roles until approved access/publication contract.
+BEGIN;
+CREATE SCHEMA IF NOT EXISTS analytics;
+CREATE TABLE analytics.fact_response_episodes (
+  data_version text NOT NULL CHECK (data_version <> ''),
+  episode_id text NOT NULL,
+  deal_id text,
+  contact_id text,
+  started_at timestamptz NOT NULL,
+  first_attempt_at timestamptz,
+  first_human_response_at timestamptz,
+  working_seconds numeric(20,6),
+  attempt_working_seconds numeric(20,6),
+  manager_id text,
+  attempt_manager_id text,
+  channel_id text NOT NULL CHECK (channel_id <> ''),
+  sla_status text NOT NULL CHECK (sla_status IN ('met','breached','no_response','ambiguous_excluded','unknown')),
+  attempt_status text NOT NULL CHECK (attempt_status IN ('met','breached','no_response','unknown')),
+  attempt_sla_met boolean, -- registry f_125; NULL without confirmed attempt
+  coverage_status text NOT NULL CHECK (coverage_status IN ('complete','incomplete','no_data','unavailable')),
+  source_record_ids bigint[] NOT NULL CHECK (cardinality(source_record_ids) > 0),
+  PRIMARY KEY (data_version, episode_id),
+  CHECK (first_attempt_at IS NULL OR first_attempt_at >= started_at),
+  CHECK (first_human_response_at IS NULL OR (first_attempt_at IS NOT NULL AND first_human_response_at >= first_attempt_at AND manager_id IS NOT NULL)),
+  CHECK (working_seconds IS NULL OR (working_seconds >= 0 AND first_human_response_at IS NOT NULL)),
+  CHECK (attempt_working_seconds IS NULL OR (attempt_working_seconds >= 0 AND first_attempt_at IS NOT NULL AND attempt_manager_id IS NOT NULL)),
+  CHECK (coverage_status = 'complete' OR (sla_status IN ('unknown','ambiguous_excluded') AND attempt_status = 'unknown' AND working_seconds IS NULL AND attempt_working_seconds IS NULL)),
+  CHECK (sla_status <> 'met' OR (working_seconds IS NOT NULL AND working_seconds <= 300)),
+  CHECK (sla_status <> 'breached' OR (working_seconds IS NOT NULL AND working_seconds > 300)),
+  CHECK (attempt_status <> 'met' OR (attempt_working_seconds IS NOT NULL AND attempt_working_seconds <= 300)),
+  CHECK (attempt_status <> 'breached' OR (attempt_working_seconds IS NOT NULL AND attempt_working_seconds > 300)),
+  CHECK (sla_status <> 'no_response' OR first_human_response_at IS NULL),
+  CHECK (attempt_status <> 'no_response' OR first_attempt_at IS NULL),
+  CHECK (attempt_sla_met IS NOT DISTINCT FROM CASE
+    WHEN coverage_status = 'complete' AND attempt_status = 'met' THEN true
+    WHEN coverage_status = 'complete' AND attempt_status = 'breached' THEN false
+    ELSE NULL END),
+  CHECK (channel_id <> 'unknown' OR coverage_status <> 'complete')
+);
+CREATE INDEX fact_response_episodes_version_started_idx ON analytics.fact_response_episodes (data_version, started_at);
+ALTER TABLE analytics.fact_response_episodes ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON analytics.fact_response_episodes FROM PUBLIC, anon, authenticated;
+COMMIT;
