@@ -31,7 +31,7 @@ export const SECTION_GROUPS: Group[] = [
     { id: "crm-quality", title: "Качество CRM", subtitle: "Полнота карточек и связей", sources: ["amoCRM", "Radist", "Summari"], draft: true },
   ]},
   { title: "Данные", items: [
-    { id: "data-health", title: "Источники данных", subtitle: "Покрытие и актуальность загрузок", sources: ["amoCRM", "Radist", "Summari", "OnlinePBX"], draft: true },
+    { id: "data-health", title: "Качество данных", subtitle: "Публикация, свежесть, сверка и карантин", sources: ["amoCRM", "Radist", "Summari", "OnlinePBX"] },
   ]},
 ];
 
