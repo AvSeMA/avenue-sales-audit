@@ -21,8 +21,8 @@ def prepare_facts(deals: Sequence[SalesDeal], *, version: int,
     """Pure staging preparation; never writes or publishes production data.
 
     Service rows use the natural parent key until the database assigns IDs.
-    Unknown dimensions and amounts remain null. Cancellation is excluded
-    pending approval. Coverage evidence must be verified by the caller.
+    Unknown dimensions and amounts remain null. Cancellation uses
+    the approved chronological rule. Coverage evidence must be verified by the caller.
     """
     if (not history_verified or not deals or version <= 0
             or history_start.tzinfo is None or history_end.tzinfo is None
@@ -37,8 +37,8 @@ def prepare_facts(deals: Sequence[SalesDeal], *, version: int,
         if not deal.history_complete or deal.is_deleted is None or deal.deal_id in seen:
             raise ValueError("incomplete or duplicate deal input")
         seen.add(deal.deal_id)
-        for kind, fact in sorted(_raw_event_facts(deal).items()):
-            if kind == "cancelled" or not SALES_COVERAGE_START <= fact.at < history_end:
+        for kind, fact in sorted(_raw_event_facts(deal, cancellation_approved=True).items()):
+            if not SALES_COVERAGE_START <= fact.at < history_end:
                 continue
             key = dict(data_version=version, deal_id=deal.deal_id, event_type=kind)
             row = dict(key, event_at=fact.at, event_date=fact.at.astimezone(SAMARA).date(),
@@ -75,5 +75,5 @@ def prepare_facts(deals: Sequence[SalesDeal], *, version: int,
         "history_start": history_start, "history_end": history_end,
         "event_count": len(events), "service_count": len(services),
         "unresolved_event_count": sum(e["data_quality_status"] != "unverified" for e in events),
-        "cancelled_status": "unavailable", "published": False,
+        "cancelled_status": "methodology_approved", "published": False,
     })
