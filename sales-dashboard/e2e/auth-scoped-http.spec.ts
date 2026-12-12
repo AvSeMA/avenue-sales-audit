@@ -71,9 +71,9 @@ test("real Next HTTP login and analytics authorization against loopback Auth/RPC
         const rows = [{ manager_id: "A", deal_id: "A-1" }, { manager_id: "B", deal_id: "B-1" }]
           .filter(row => !filters.manager_id || row.manager_id === filters.manager_id);
         if (url.pathname.endsWith("/get_sales_deals_scoped_v1"))
-          return json(res, 200, { rows: rows.map(row => ({ ...row, total_count: rows.length })), total_count: rows.length, available: true, status: "ready" });
+          return json(res, 200, { rows: rows.map(row => ({ ...row, total_count: rows.length })), total_count: rows.length, available: true, status: "ready", published_version: filters.published_version });
         if (url.pathname.endsWith("/get_sales_dashboard_scoped_v1"))
-          return json(res, 200, { status: "ready", metrics: { deals_count: rows.length },
+          return json(res, 200, { status: "ready", published_version: 2, metrics: { deals_count: rows.length },
             source_event_count: identity === "manager" ? null : 2, managers: rows,
             filter_options: { managers: (identity === "manager" ? ["A"] : ["A", "B"]).map(id => ({ id })), sources: identity === "manager" ? [] : [{ id: "global" }] } });
       }
@@ -95,6 +95,7 @@ test("real Next HTTP login and analytics authorization against loopback Auth/RPC
     return ctx;
   }
   const query = "?date_from=2026-11-01&date_to=2026-11-02";
+  const detailQuery = query + "&published_version=2";
   try {
     const admin = await login("admin");
     let response = await admin.get("/api/dashboard" + query);
@@ -111,20 +112,22 @@ test("real Next HTTP login and analytics authorization against loopback Auth/RPC
     expect(dashboard.filter_options.managers).toEqual([{ id: "A" }]);
     expect(dashboard.filter_options.sources).toEqual([]);
     expect(calls.at(-1)?.filters.manager_id).toBe("A");
-    response = await managerContext.get("/api/details" + query);
+    response = await managerContext.get("/api/details" + detailQuery);
     expect(response.status()).toBe(200);
     expect((await response.json()).rows.map((r: { manager_id: string }) => r.manager_id)).toEqual(["A"]);
 
+    expect(calls.at(-1)?.filters.published_version).toBe("2");
+    expect((await managerContext.get("/api/details" + query)).status()).toBe(400);
     const allowedCalls = calls.length;
     expect((await managerContext.get("/api/dashboard" + query + "&manager_id=B")).status()).toBe(403);
-    expect((await managerContext.get("/api/details" + query + "&manager_id=B")).status()).toBe(403);
+    expect((await managerContext.get("/api/details" + detailQuery + "&manager_id=B")).status()).toBe(403);
     expect((await managerContext.get("/api/dashboard" + query + "&manager_id=A&manager_id=B")).status()).toBe(400);
-    expect((await managerContext.get("/api/details" + query + "&limit=-1")).status()).toBe(400);
+    expect((await managerContext.get("/api/details" + detailQuery + "&limit=-1")).status()).toBe(400);
     expect((await managerContext.get("/api/dashboard?date_from=2026-11-31&date_to=2026-12-01")).status()).toBe(400);
     for (const name of ["disabled", "forged"]) {
       const denied = await login(name);
       expect((await denied.get("/api/dashboard" + query)).status()).toBe(403);
-      expect((await denied.get("/api/details" + query)).status()).toBe(403);
+      expect((await denied.get("/api/details" + detailQuery)).status()).toBe(403);
     }
     expect(calls.length).toBe(allowedCalls);
   } finally {
