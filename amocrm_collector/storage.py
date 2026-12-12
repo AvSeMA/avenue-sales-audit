@@ -4,9 +4,45 @@ from __future__ import annotations
 import json
 import hashlib
 import os
+import time
 from typing import Any
 
 from .mapper_storage import AmoCRMMapperStore
+
+
+class CapacityStop(RuntimeError):
+    """Stop before a new write, preserving committed pages and checkpoints."""
+
+
+class CapacityGuard:
+    # Conservative main database bounds in decimal bytes. Reserve extra room
+    # for the template databases, ongoing concurrent writers and ledger commits.
+    WARN_BYTES = 385_000_000
+    STOP_BYTES = 430_000_000
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.last_checked = None
+        self.warned = False
+
+    def check(self, *, force=False):
+        now = time.monotonic()
+        if not force and self.last_checked is not None and now-self.last_checked < 10:
+            return
+        try:
+            row = self.conn.execute("SELECT pg_database_size(current_database())").fetchone()
+            size = row[0] if row else None
+            if type(size) is not int or size <= 0:
+                raise ValueError("invalid capacity reading")
+        except Exception:
+            raise CapacityStop("database_capacity_unverified") from None
+        if size >= self.STOP_BYTES:
+            print(f"CAPACITY_STOP: database_bytes={size}",flush=True)
+            raise CapacityStop("database_capacity_threshold")
+        self.last_checked = now
+        if size >= self.WARN_BYTES and not self.warned:
+            print(f"CAPACITY_WARNING: database_bytes={size}",flush=True)
+            self.warned = True
 
 
 class PostgresStore:
@@ -22,6 +58,7 @@ class PostgresStore:
             self.lock_conn.close()
             raise
         self.conn = self.store.conn
+        self.capacity = CapacityGuard(self.lock_conn)
         self.run_id = None
         self.records_seen = 0
         self.records_saved = 0
@@ -39,6 +76,7 @@ class PostgresStore:
 
     def heartbeat(self) -> None:
         self.lock_conn.execute("SELECT 1")
+        self.capacity.check(force=True)
 
     def start_run(self, mode: str) -> int:
         self.mode = mode
@@ -124,6 +162,7 @@ class PostgresStore:
         self._checkpoint(entity_type, "complete")
 
     def upsert_page(self, entity_type: str, rows: list[dict[str, Any]]) -> int:
+        self.capacity.check()
         saved = self.store.upsert_page(entity_type, rows)
         self.records_seen += len(rows)
         self.records_saved += saved
