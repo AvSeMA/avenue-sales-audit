@@ -58,3 +58,36 @@ BEGIN
 END $$;
 RESET ROLE;
 SELECT 'PASS: two atomic versions, CAS, rollback, event/service identity and scoped pinned drill-down' AS result;
+
+-- Approved inferred stage semantics: prove it using a real later event, then
+-- count it in the same version across mart, dashboard, and scoped drill-down.
+DO $$
+DECLARE ev jsonb; svc jsonb:=pg_temp.fixture_services(); fp text; invalid jsonb;
+BEGIN
+ ev:=jsonb_set(pg_temp.fixture_events(3,175),'{0,source_event_id}','"won-proof"');
+ ev:=ev||jsonb_build_array(
+ jsonb_build_object('sales_event_id',3,'deal_id','A-1','event_type','booked','event_at','2026-11-01T10:00:00Z','event_date','2026-11-01','manager_id','A','current_budget',175,'is_inferred_event',true,'source_event_id','won-proof','data_quality_status','verified','data_version',3),
+ jsonb_build_object('sales_event_id',4,'deal_id','A-1','event_type','completed','event_at','2026-11-01T10:00:00Z','event_date','2026-11-01','manager_id','A','current_budget',175,'is_inferred_event',true,'source_event_id','won-proof','data_quality_status','verified','data_version',3));
+ invalid:=jsonb_set(ev,'{2,source_event_id}','"unproven"');
+ SELECT encode(sha256(convert_to(jsonb_build_object('events',invalid,'services',svc)::text,'UTF8')),'hex') INTO fp;
+ BEGIN
+   PERFORM analytics.publish_sales_atomic(2,'2026-10-01','2026-12-01',2,true,'2026-12-03T00:00:00Z',repeat('a',40),'1.0.0',invalid,svc,4,1,fp);
+   RAISE EXCEPTION 'invalid inference accepted';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'unproven_inferred_event' THEN RAISE; END IF; END;
+ SELECT encode(sha256(convert_to(jsonb_build_object('events',ev,'services',svc)::text,'UTF8')),'hex') INTO fp;
+ IF analytics.publish_sales_atomic(2,'2026-10-01','2026-12-01',2,true,'2026-12-03T00:00:00Z',repeat('a',40),'1.0.0',ev,svc,4,1,fp)<>3 THEN RAISE EXCEPTION 'approved inference publication failed'; END IF;
+ IF (SELECT count(*) FROM analytics.fact_sales_events WHERE data_version=3 AND is_inferred_event)<>2 THEN RAISE EXCEPTION 'inference flags lost'; END IF;
+ IF (SELECT sum(deals_count) FROM analytics.mart_sales_daily WHERE data_version=3)<>4 THEN RAISE EXCEPTION 'inferred rows missing in mart'; END IF;
+END $$;
+SET ROLE authenticated;
+SET request.jwt.claim.sub='00000000-0000-4000-8000-000000000002';
+DO $$
+DECLARE f jsonb:='{"date_from":"2026-11-01","date_to":"2026-11-02","event_type":"booked"}'; d jsonb;
+BEGIN
+ d=public.get_sales_dashboard_scoped_v1(f);
+ IF (d#>>'{metrics,deals_count}')::int IS DISTINCT FROM 1 OR (d#>>'{metrics,budget_sum}')::numeric IS DISTINCT FROM 175::numeric THEN RAISE EXCEPTION 'inferred rows missing in dashboard'; END IF;
+ d=public.get_sales_deals_scoped_v1(f||'{"published_version":"3"}',50,0);
+ IF (d->>'total_count')::int IS DISTINCT FROM 1 OR d#>>'{rows,0,source_event_id}' IS DISTINCT FROM 'won-proof' THEN RAISE EXCEPTION 'inferred rows missing in scoped drilldown'; END IF;
+END $$;
+RESET ROLE;
+SELECT 'PASS: approved inference counted consistently, provenance preserved, unproven inference rejected' AS result;
