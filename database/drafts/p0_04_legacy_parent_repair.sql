@@ -30,7 +30,7 @@ BEGIN
  IF EXISTS(SELECT 1 FROM pg_temp.p004_all_typed_ids GROUP BY record_id HAVING count(*)>1) THEN
    RAISE EXCEPTION 'duplicate typed record ID';
  END IF;
- IF EXISTS(SELECT 1 FROM pg_temp.p004_all_typed_ids t JOIN public.source_records s USING(record_id) WHERE t.section_id<>s.section_id) THEN
+ IF EXISTS(SELECT 1 FROM pg_temp.p004_all_typed_ids ids JOIN public.source_records s USING(record_id) WHERE ids.section_id<>s.section_id) THEN
    RAISE EXCEPTION 'existing parent section mismatch';
  END IF;
 END $ids$;
