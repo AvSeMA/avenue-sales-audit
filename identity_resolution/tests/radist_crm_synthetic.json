@@ -1,0 +1,18 @@
+{
+  "available_channels": ["81082", "87228", "76759"],
+  "deal_history_complete": true,
+  "contacts": [
+    {"record_id":100,"id":"synthetic-c1","phones":["+70000000001"],"verified_external":{"max_user_id":"synthetic-max-1","telegram_user_id":"synthetic-tg-1"}},
+    {"record_id":101,"id":"synthetic-c2","phones":["+70000000002"]},
+    {"record_id":102,"id":"synthetic-c3","phones":["+70000000002"]}
+  ],
+  "talks": [{"record_id":200,"message_id":"synthetic-crm-msg","talk_id":"synthetic-talk","contact_id":"synthetic-c1","deal_id":"synthetic-deal"}],
+  "deals": [{"record_id":300,"id":"synthetic-deal","contact_ids":["synthetic-c1"],"created_at":"2026-11-01T00:00:00+04:00","open_interval_verified":true}],
+  "messages": [
+    {"record_id":1,"channel_id":"81082","contact_key":"synthetic-r1","crm_message_id":"synthetic-crm-msg","sent_at":"2026-11-02T00:00:00+04:00"},
+    {"record_id":2,"channel_id":"87228","contact_key":"synthetic-r2","phones":["+70000000002"]},
+    {"record_id":3,"channel_id":"76759","contact_key":"synthetic-r1","verified_external":{"telegram_user_id":"synthetic-tg-1"}},
+    {"record_id":4,"channel_id":"76759","contact_key":"synthetic-r4","phones":["+70000000001"]},
+    {"record_id":5,"channel_id":"76759","contact_key":"synthetic-r5","raw_payload":null}
+  ]
+}
