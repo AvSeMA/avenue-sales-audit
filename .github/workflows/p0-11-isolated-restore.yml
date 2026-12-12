@@ -1,7 +1,7 @@
 name: P0-11 isolated encrypted logical restore drill
 on:
   push:
-    branches: [p0-11-restore-runbook]
+    branches: [integration/p0-sales-staging-20261212]
     paths: ['.github/workflows/p0-11-isolated-restore.yml']
   workflow_dispatch:
 permissions: {}
@@ -33,7 +33,7 @@ jobs:
           from psycopg import sql
 
           REF = 'yhiigmcaejbkeqprzyvi'
-          SCHEMAS = ('public','analytics','radist_raw','auth','storage','supabase_migrations')
+          SCHEMAS = ('public','analytics','radist_raw','auth','storage','supabase_migrations','avenue_private')
           IMAGE = 'postgres:17.12'
           TARGET = 'p011_restore'
           NAME = 'p011-private-' + secrets.token_hex(5)
@@ -117,6 +117,19 @@ jobs:
             FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
             CROSS JOIN LATERAL aclexplode(coalesce(c.relacl,acldefault(CASE WHEN c.relkind='S' THEN 's'::"char" ELSE 'r'::"char" END,c.relowner))) a
             WHERE n.nspname IN (""" + schema_list + """) AND c.relkind IN ('r','p','v','m','S')
+          ), column_acl AS (
+            SELECT n.nspname,c.relname,at.attname,pg_get_userbyid(a.grantor) AS grantor,
+                   CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS grantee,a.privilege_type,a.is_grantable
+            FROM pg_attribute at JOIN pg_class c ON c.oid=at.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+            CROSS JOIN LATERAL aclexplode(at.attacl) a
+            WHERE n.nspname IN (""" + schema_list + """) AND at.attnum>0 AND NOT at.attisdropped
+          ), function_acl AS (
+            SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid) AS args,
+                   pg_get_userbyid(a.grantor) AS grantor,
+                   CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS grantee,a.privilege_type,a.is_grantable
+            FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+            WHERE n.nspname IN (""" + schema_list + """) AND p.prokind IN ('f','p')
           ), funcs AS (
             SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid) AS args,
                    p.prosecdef,pg_get_userbyid(p.proowner) AS owner,pg_get_functiondef(p.oid) AS def
@@ -131,6 +144,8 @@ jobs:
            'triggers',(SELECT coalesce(jsonb_agg(to_jsonb(trg) ORDER BY nspname,relname,tgname),'[]') FROM trg),
            'policies',(SELECT coalesce(jsonb_agg(to_jsonb(pol) ORDER BY schemaname,tablename,policyname),'[]') FROM pol),
            'acl',(SELECT coalesce(jsonb_agg(to_jsonb(acl) ORDER BY nspname,relname,grantor,grantee,privilege_type),'[]') FROM acl),
+           'column_acl',(SELECT coalesce(jsonb_agg(to_jsonb(column_acl) ORDER BY nspname,relname,attname,grantor,grantee,privilege_type),'[]') FROM column_acl),
+           'function_acl',(SELECT coalesce(jsonb_agg(to_jsonb(function_acl) ORDER BY nspname,proname,args,grantor,grantee,privilege_type),'[]') FROM function_acl),
            'functions',(SELECT coalesce(jsonb_agg(to_jsonb(funcs) ORDER BY nspname,proname,args),'[]') FROM funcs)
           )
           """
@@ -174,6 +189,12 @@ jobs:
                       if not tables or ('public','source_record_versions') not in tables or ('auth','users') not in tables:
                           raise RuntimeError('source_manifest_incomplete')
                       roles=src.execute("SELECT rolname,rolbypassrls FROM pg_roles WHERE rolname NOT LIKE 'pg_%' AND rolname<>'postgres' ORDER BY 1").fetchall()
+                      membership_query="""SELECT r.rolname,m.rolname,am.admin_option,am.inherit_option,am.set_option
+                       FROM pg_auth_members am JOIN pg_roles r ON r.oid=am.roleid JOIN pg_roles m ON m.oid=am.member
+                       WHERE r.rolname LIKE 'avenue_%' OR m.rolname LIKE 'avenue_%' ORDER BY 1,2"""
+                      memberships=src.execute(membership_query).fetchall()
+                      if not any(r[0]=='avenue_math_reader' and r[1]=='avenue_math_login' and r[3] and not r[4] for r in memberships):
+                          raise RuntimeError('math_membership_missing')
                       for schema,table in tables:
                           source_manifest[(schema,table)]=src.execute(table_query(schema,table)).fetchone()[0]
                       source_catalog=src.execute(catalog_query).fetchone()[0]
@@ -222,6 +243,13 @@ jobs:
                       for role,bypass in roles:
                           stmt='CREATE ROLE '+sql.Identifier(role).as_string()+' NOLOGIN NOSUPERUSER '+('BYPASSRLS' if bypass else 'NOBYPASSRLS')+';'
                           target_sql(stmt,log)
+                      for group,member,admin,inherit,set_role in memberships:
+                          stmt=sql.SQL("GRANT {} TO {} WITH ADMIN {}, INHERIT {}, SET {};").format(sql.Identifier(group),sql.Identifier(member),*[sql.SQL("TRUE" if v else "FALSE") for v in (admin,inherit,set_role)])
+                          target_sql(stmt.as_string(),log)
+                      actual_memberships=json.loads(target_sql("SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x[1],x[2]),'[]') FROM (SELECT ARRAY[r.rolname,m.rolname,am.admin_option::text,am.inherit_option::text,am.set_option::text] x FROM pg_auth_members am JOIN pg_roles r ON r.oid=am.roleid JOIN pg_roles m ON m.oid=am.member WHERE r.rolname LIKE 'avenue_%' OR m.rolname LIKE 'avenue_%') q;",log))
+                      expected_memberships=[[group,member,str(admin).lower(),str(inherit).lower(),str(set_role).lower()] for group,member,admin,inherit,set_role in memberships]
+                      if actual_memberships!=expected_memberships:
+                          raise RuntimeError('application_membership_mismatch')
                       # Remove only the empty default schema of the isolated target.
                       # The dump includes the source public schema definition.
                       target_sql('DROP SCHEMA public;',log)
@@ -260,12 +288,12 @@ jobs:
                   rto=(time.monotonic()-started)/60
                   rpo=(utc()-point).total_seconds()/3600
                   print('PASS: restored tables with exact counts and content digests:',len(source_manifest))
-                  print('PASS: application catalog, RLS, triggers, ACL and sequence checks')
+                  print('PASS: application catalog, RLS, triggers, table/column/function ACL, application role memberships and sequence checks')
                   print('Storage object count at snapshot:',storage_count)
                   print('Recovery point UTC:',point.isoformat())
                   print('Drill RPO hours:',round(rpo,3),'RTO minutes:',round(rto,2))
                   if rpo>24 or rto>240: raise RuntimeError('RPO_RTO_exceeded')
-                  print('PARTIAL P0-11: ephemeral database recovery only; no durable retained backup, Vault, managed service settings, role memberships or production routing verified.')
+                  print('PARTIAL P0-11: ephemeral database recovery only; no durable retained backup, Vault, managed service settings, managed role memberships or production routing verified.')
               except Exception as exc:
                   code=getattr(exc,'sqlstate',None)
                   reason=str(exc) if isinstance(exc,RuntimeError) and re.fullmatch(r'[A-Za-z0-9_]+',str(exc)) else type(exc).__name__
