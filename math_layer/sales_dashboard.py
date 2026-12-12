@@ -157,7 +157,37 @@ def _first_event(deal: SalesDeal, event_type: str) -> SalesStageEvent | None:
     return min(candidates, key=lambda event: (event.at, event.source_event_id or ""), default=None)
 
 
-def _raw_event_facts(deal: SalesDeal) -> dict[str, SalesEventFact]:
+def _approved_cancellation(deal: SalesDeal) -> SalesStageEvent | None:
+    """First loss after actual booking, before actual completion or success.
+
+    Rescheduling is not a loss. Inferred stages cannot prove a cancellation.
+    Same-second conflicting transitions are unresolved, not ordered by IDs.
+    """
+    if not deal.history_complete:
+        return None
+    relevant = [e for e in deal.events if e.event_type in {"booked","completed","won","lost"}]
+    by_time = defaultdict(list)
+    for event in relevant:
+        by_time[event.at].append(event)
+    booked = finished = False
+    for at, events in sorted(by_time.items()):
+        kinds = {e.event_type for e in events}
+        if "lost" in kinds:
+            if not finished and (("booked" in kinds and not booked) or
+                    (booked and kinds & {"completed","won"})):
+                raise ValueError("ambiguous cancellation stage order")
+            if booked and not finished:
+                losses = [e for e in events if e.event_type=="lost"]
+                if len({(e.responsible_id,e.source_event_id) for e in losses})!=1:
+                    raise ValueError("ambiguous cancellation loss")
+                loss = losses[0]
+                return SalesStageEvent("cancelled",at,loss.responsible_id,loss.source_event_id)
+        booked = booked or "booked" in kinds
+        finished = finished or bool(kinds & {"completed","won"})
+    return None
+
+
+def _raw_event_facts(deal: SalesDeal, *, cancellation_approved: bool = False) -> dict[str, SalesEventFact]:
     """Pick the first-ever event of each type, then derive prior sale stages.
 
     If ``completed`` or ``won`` is reached without an earlier ``booked`` or
@@ -172,7 +202,7 @@ def _raw_event_facts(deal: SalesDeal) -> dict[str, SalesEventFact]:
         )
     }
     for kind in EVENT_TYPES[1:]:
-        event = _first_event(deal, kind)
+        event = (_approved_cancellation(deal) if cancellation_approved else None) if kind == "cancelled" else _first_event(deal, kind)
         if event is not None:
             first[kind] = SalesEventFact(
                 str(deal.deal_id), kind, event.at, _id(event.responsible_id),
@@ -231,7 +261,7 @@ def _select_events(
             continue
         if deal.is_deleted is None:
             incomplete_history.add(str(deal.deal_id))
-        first = _raw_event_facts(deal)
+        first = _raw_event_facts(deal, cancellation_approved=cancelled_mapping_confirmed)
         # A partial history can hide a first attainment in the selected window.
         # A deal created after the period cannot affect its stage metrics.
         if not deal.history_complete and deal.created_at < clipped.end:
