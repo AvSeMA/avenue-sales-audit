@@ -7,6 +7,7 @@ No tasks, no direct history changes, no privileged database credentials.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -25,14 +26,20 @@ def recover_scope(store, prior_id, cutoff):
     prior = store.lock_conn.execute(
         "SELECT status,details FROM public.ingestion_runs WHERE run_id=%s AND lower(source_name)='amocrm'",
         (prior_id,)).fetchone()
-    if not prior or prior[0] != "partial" or prior[1].get("mode") != "full" or prior[1].get("start_date") != store.start_date:
+    if not prior or prior[0] not in {"partial", "running", "failed"} or prior[1].get("mode") != "full" or prior[1].get("start_date") != store.start_date:
         raise RuntimeError("recovery requires matching partial full run")
+    # PostgresStore owns the exclusive advisory lock before recovery. A stale
+    # running ledger after a cancelled job is recoverable only under that lock.
     cycle = int(prior[1]["cycle_id"])
     # Base stages belong to the initial full run, not the most recent
     # continuation. Walk a bounded, strictly decreasing run ancestry.
     base_id = prior_id
     ancestor = prior
+    depth = 0
     while ancestor[1].get("resumed_from") is not None:
+        depth += 1
+        if depth > 1000:
+            raise RuntimeError("invalid recovery ancestry")
         parent = int(ancestor[1]["resumed_from"])
         if not 0 < parent < base_id or prior_id-parent>100000:
             raise RuntimeError("invalid recovery ancestry")
@@ -40,7 +47,7 @@ def recover_scope(store, prior_id, cutoff):
         ancestor = store.lock_conn.execute(
             "SELECT status,details FROM public.ingestion_runs WHERE run_id=%s AND lower(source_name)='amocrm'",
             (base_id,)).fetchone()
-        if not ancestor or ancestor[0] != "partial" or ancestor[1].get("mode") != "full" or ancestor[1].get("start_date") != store.start_date:
+        if not ancestor or ancestor[0] not in {"partial", "failed"} or ancestor[1].get("mode") != "full" or ancestor[1].get("start_date") != store.start_date:
             raise RuntimeError("invalid recovery ancestry")
     prefix = f"full:{store.start_date}:"
     # Verify the original completed base-stage markers before recovering.
@@ -114,17 +121,22 @@ async def run():
         expected=expected_batch_keys(store,relations,historical,cutoff)
         if not completed.issubset(expected):
             print(f"CHECKPOINT_MISMATCH: matched={len(completed & expected)} prior={len(completed)} expected={len(expected)}",flush=True)
-            # A changed scope must not inherit any completed markers. Replay only
-            # related resources using append-only/idempotent writers and a new cycle.
-            reuse_cycle=False
-        else:
-            reuse_cycle=True
-        print(f"RECOVERY: matched={len(completed & expected)}/{len(completed)}; leads={len(relations['leads'])}, contacts={len(relations['contacts'])}, reuse_cycle={reuse_cycle}",flush=True)
+            raise RuntimeError("checkpoint scope mismatch; replay prohibited")
+        required = int(os.getenv("AMOCRM_REQUIRED_COMPLETED_BATCHES", "0"))
+        if len(completed) < required:
+            raise RuntimeError("checkpoint count below approved baseline")
+        approved_hash=os.getenv("AMOCRM_REQUIRED_CHECKPOINT_HASH","")
+        if approved_hash:
+            observed_hash=hashlib.sha256("\n".join(sorted(completed)).encode()).hexdigest()
+            if observed_hash!=approved_hash:
+                raise RuntimeError("approved checkpoint digest mismatch")
+        reuse_cycle=True
+        print(f"RECOVERY: matched={len(completed & expected)}/{len(completed)}; expected={len(expected)}; zero replay",flush=True)
+        if os.getenv("AMOCRM_RECOVERY_PREFLIGHT_ONLY") == "1":
+            print("PASS: checkpoint preflight, no collection",flush=True)
+            return 0
         run_id=store.start_run("full")
-        if reuse_cycle:
-            store.cycle_id=cycle
-        else:
-            store.cycle_id=run_id
+        store.cycle_id=cycle
         store.lock_conn.execute("UPDATE public.ingestion_runs SET details=details || %s::jsonb WHERE run_id=%s",
             (json.dumps({"cycle_id":store.cycle_id,"resumed_from":prior_id,"scope":"reconstructed","prior_completed_batches":len(completed & expected) if reuse_cycle else 0}),run_id))
         api=AmoCRMClient(os.environ["AMOCRM_BASE_URL"],os.environ["AMOCRM_ACCESS_TOKEN"],

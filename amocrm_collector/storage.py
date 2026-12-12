@@ -74,12 +74,19 @@ class PostgresStore:
     def install_schema(self) -> None:
         self.store.install_schema()
 
+    def _check_deadline(self) -> None:
+        deadline=getattr(self,"deadline",None)
+        if deadline is not None and time.monotonic() >= deadline:
+            raise CapacityStop("collector_soft_timeout_before_write")
+
     def heartbeat(self) -> None:
+        self._check_deadline()
         self.lock_conn.execute("SELECT 1")
         self.capacity.check(force=True)
 
     def start_run(self, mode: str) -> int:
         self.mode = mode
+        self.deadline = time.monotonic() + float(os.getenv("AMOCRM_SOFT_TIMEOUT_SECONDS","9600"))
         # The exclusive lock proves no cooperating previous run is active.
         self.lock_conn.execute(
             "UPDATE public.ingestion_runs SET status='failed', finished_at=now(), "
@@ -162,13 +169,20 @@ class PostgresStore:
         self._checkpoint(entity_type, "complete")
 
     def upsert_page(self, entity_type: str, rows: list[dict[str, Any]]) -> int:
-        self.capacity.check()
-        saved = self.store.upsert_page(entity_type, rows)
-        self.records_seen += len(rows)
-        self.records_saved += saved
-        self.lock_conn.execute(
-            "UPDATE public.ingestion_runs SET records_seen=%s, records_saved=%s "
-            "WHERE run_id=%s AND source_name='amocrm'",
-            (self.records_seen, self.records_saved, self.run_id),
-        )
-        return saved
+        # Keep legacy API batch hashes unchanged; split only the database write.
+        # Mark API completion only after all of these transactions have committed.
+        total = 0
+        for offset in range(0,len(rows),100):
+            chunk = rows[offset:offset+100]
+            self._check_deadline()
+            self.capacity.check(force=True)
+            saved = self.store.upsert_page(entity_type, chunk)
+            self.records_seen += len(chunk)
+            self.records_saved += saved
+            total += saved
+            self.lock_conn.execute(
+                "UPDATE public.ingestion_runs SET records_seen=%s, records_saved=%s "
+                "WHERE run_id=%s AND source_name='amocrm'",
+                (self.records_seen, self.records_saved, self.run_id),
+            )
+        return total

@@ -627,15 +627,31 @@ def _projection_value(value: Any, role: str) -> Any:
     return None
 
 
+def _date_pair(value):
+    """The actual schema allows an exact instant OR a date, never both."""
+    raw = value.get("timestamp",value.get("date")) if isinstance(value,Mapping) else value
+    if isinstance(raw,date) and not isinstance(raw,datetime):
+        return None,raw
+    if isinstance(raw,str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}",raw):
+        try:
+            return None,date.fromisoformat(raw)
+        except ValueError:
+            return None,None
+    return _source_timestamp(raw),None
+
+
 class AmoCRMMapperStore:
     """Strictly map rows into pre-existing approved public amoCRM tables."""
 
-    def __init__(self, database_url: str, schema: str = "public", *, fill_missing: bool = False):
+    def __init__(self, database_url: str, schema: str = "public", *, fill_missing: bool = False, batch_mode: bool = True):
         if schema != "public":
             raise ValueError("Маппер amoCRM разрешает запись только в схему public")
         import psycopg
         self.conn = psycopg.connect(database_url, autocommit=False)
         self.fill_missing = fill_missing
+        self.batch_mode = batch_mode
+        self.conn.execute("SELECT set_config('statement_timeout','30s',false), set_config('lock_timeout','5s',false), set_config('idle_in_transaction_session_timeout','30s',false), set_config('transaction_timeout','120s',false)")
+        self.conn.commit()
         self.metadata: dict[tuple[int, int], dict[str, Any]] = {}
         self.table_types: dict[tuple[str, str], str] = {}
         self.section_tables: dict[int, str] = {}
@@ -759,6 +775,15 @@ class AmoCRMMapperStore:
         if (self._table_for_section(section_id), column) not in self.table_types:
             raise RuntimeError(f"Поле registry указывает на отсутствующую колонку {column}")
         return column
+
+    def _paired_column(self, section_id, column):
+        for (section,number),spec in self.metadata.items():
+            if section==section_id and "timestamp" in spec and "date" in spec:
+                if spec["timestamp"]==column:
+                    return spec["date"]
+                if spec["date"]==column:
+                    return spec["timestamp"]
+        return None
 
     def _reference_label(self, source_section: int, id_number: int,
                          name_number: int, reference_id: Any) -> str | None:
@@ -985,6 +1010,14 @@ class AmoCRMMapperStore:
             spec = self.metadata.get((section_id, number))
             if spec is None:
                 raise RuntimeError(f"Поле {number} отсутствует в field_registry section={section_id}")
+            if "timestamp" in spec and "date" in spec and "value" not in spec:
+                instant,day = _date_pair(value)
+                if instant is not None or day is not None:
+                    # Clear the alternative in a normal update. Backfill must
+                    # keep an already present alternative (see pair guard).
+                    payload[self._column_for(section_id,number,"timestamp")] = instant
+                    payload[self._column_for(section_id,number,"date")] = day
+                continue
             for role in _projection_roles(spec):
                 column = self._column_for(section_id, number, role)
                 if not column:
@@ -1007,6 +1040,14 @@ class AmoCRMMapperStore:
         if identity_column != "record_id":
             payload.setdefault(identity_column, external_id)
         identity_value = payload[identity_column]
+        if getattr(self,"_pending",None) is not None:
+            registry = None if section_id in {3,13} else self.identity_registry_fields.get((section_id,str(identity_number)))
+            key = str(external_id) if registry is not None else f"{entity_type}:{external_id}"
+            self._pending.append({"section":section_id,"kind":entity_type,"key":key,
+                "external_id":str(external_id),"registry":registry,"table":table,
+                "identity_column":identity_column,"payload":payload,
+                "raw":dict(raw) if isinstance(raw,Mapping) else {}})
+            return
         found = self._find_existing_typed_record(
             table, identity_column, identity_value, section_id, entity_type, external_id
         )
@@ -1026,10 +1067,13 @@ class AmoCRMMapperStore:
             updates = {k: v for k, v in payload.items() if k not in {"record_id", "section_id"}}
             if updates:
                 if self.fill_missing:
-                    assignments = sql.SQL(", ").join(
-                        sql.SQL("{}=COALESCE({}, %s)").format(sql.Identifier(k), sql.Identifier(k))
-                        for k in updates
-                    )
+                    def fill_assignment(k):
+                        pair=self._paired_column(section_id,k)
+                        if pair:
+                            return sql.SQL("{}=CASE WHEN {} IS NOT NULL THEN {} ELSE COALESCE({},%s) END").format(
+                                sql.Identifier(k),sql.Identifier(pair),sql.Identifier(k),sql.Identifier(k))
+                        return sql.SQL("{}=COALESCE({}, %s)").format(sql.Identifier(k),sql.Identifier(k))
+                    assignments = sql.SQL(", ").join(fill_assignment(k) for k in updates)
                     missing = sql.SQL(" OR ").join(
                         sql.SQL("{} IS NULL").format(sql.Identifier(k)) for k in updates
                     )
@@ -1067,6 +1111,10 @@ class AmoCRMMapperStore:
             source_type = "contacts"
         saved = 0
         previous_fill = self.fill_missing
+        if getattr(self,"batch_mode",False):
+            if len(rows)>100:
+                raise ValueError("mapper transaction exceeds 100 source rows")
+            self._pending=[]
         if minimal:
             self.fill_missing = True
         try:
@@ -1164,10 +1212,17 @@ class AmoCRMMapperStore:
                         message_id, message_values = message
                         self._upsert(10, "talk_messages", message_id, message_values, raw)
                         saved += 1
+            if getattr(self,"_pending",None) is not None:
+                from .batch_writer import flush
+                flush(self,self._pending)
             self.conn.commit()
-        except Exception as exc:
+        except BaseException:
             self.conn.rollback()
-            raise RuntimeError(f"amoCRM mapping to documented src tables failed: {exc}") from exc
+            # Labels learned in a rolled-back transaction cannot be reused.
+            if hasattr(self,"label_cache"):
+                self.label_cache.clear()
+            raise
         finally:
+            self._pending=None
             self.fill_missing = previous_fill
         return saved
