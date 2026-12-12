@@ -1,9 +1,19 @@
-name: P0-05 resume production related history
+name: P0-05 resume production related history (manual approval only)
 on:
-  push:
-    branches: ['integration/p0-acceptance-20261212']
-    paths: ['.github/workflows/p0-05-resume-related.yml']
   workflow_dispatch:
+    inputs:
+      resume_run_id:
+        description: 'Previously interrupted ingestion_runs.run_id'
+        required: true
+        default: '24'
+      completed_batches:
+        description: 'Approved minimum completed batch count'
+        required: true
+        default: '309'
+      checkpoint_hash:
+        description: 'Approved SHA256 of sorted completed stream_name keys'
+        required: true
+        default: '957d6fccee7db0d596ec1c64e7d48769765ede4a062c67b6722526e1214bf7cc'
 permissions:
   contents: read
 concurrency:
@@ -20,17 +30,20 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r amocrm_collector/requirements.txt pytest==8.3.5
       - run: PYTHONPATH=. python -m pytest -q amocrm_collector/tests
-      - name: Recover legacy nullable deletion flags and resume checkpoints
+      - name: Resume verified checkpoints using optimized writer
         env:
           DATABASE_URL: ${{ secrets.AMOCRM_DATABASE_URL }}
           AMOCRM_ACCESS_TOKEN: ${{ secrets.AMOCRM_ACCESS_TOKEN }}
           AMOCRM_BASE_URL: ${{ secrets.AMOCRM_BASE_URL || 'https://avenue1.amocrm.ru' }}
           AMOCRM_START_DATE: '2026-11-01'
-          AMOCRM_RESUME_RUN_ID: '23'
+          AMOCRM_RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+          AMOCRM_REQUIRED_COMPLETED_BATCHES: ${{ inputs.completed_batches }}
+          AMOCRM_REQUIRED_CHECKPOINT_HASH: ${{ inputs.checkpoint_hash }}
           AMOCRM_REQUESTS_PER_SECOND: '6'
           AMOCRM_MAX_CONCURRENCY: '6'
           AMOCRM_SOFT_TIMEOUT_SECONDS: '19200'
         run: |
           test -n "$AMOCRM_ACCESS_TOKEN"
+          test -n "$AMOCRM_REQUIRED_CHECKPOINT_HASH"
           python scripts/verify_collector_role.py avenue_amocrm
           python -m amocrm_collector.resume_related
