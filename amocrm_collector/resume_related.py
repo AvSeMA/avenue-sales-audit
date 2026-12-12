@@ -42,12 +42,12 @@ def recover_scope(store, prior_id, cutoff):
     leads=store.conn.execute(
         "SELECT raw_payload FROM public.source_records WHERE section_id=2 AND record_kind='leads' "
         "AND analysis_run_id IS NULL AND raw_payload->>'pipeline_id'=%s "
-        "AND raw_payload->>'id'=external_record_id AND NOT is_deleted ORDER BY external_record_id",
+        "AND raw_payload->>'id'=external_record_id AND is_deleted IS NOT TRUE ORDER BY external_record_id",
         (str(PHYSICAL_PIPELINE_ID),)).fetchall()
     contacts=store.conn.execute(
         "SELECT external_record_id FROM public.source_records WHERE section_id=1 AND record_kind='contacts' "
         "AND analysis_run_id IS NULL AND source_created_at>=%s AND raw_payload->>'id'=external_record_id "
-        "AND NOT is_deleted ORDER BY external_record_id",
+        "AND is_deleted IS NOT TRUE ORDER BY external_record_id",
         (datetime.fromtimestamp(cutoff,timezone.utc),)).fetchall()
     store.conn.commit()
     historical=lead_relations(row[0] for row in leads)
