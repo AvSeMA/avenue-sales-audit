@@ -58,3 +58,11 @@ until both recovery and the approved two-tier design are verified end to end.
 
 See database/audit/p0_11_history_archive_preflight.sql for the read-only
 candidate inventory. The initial sizing is not a guaranteed disk saving.
+
+## Initial production preflight
+
+At 2026-12-12: 37,609 versions, 116,547,584 bytes total relation size. 7,973 conservative cold candidates, 32,960,572 logical row bytes; hot 29,636 versions. Cold includes zero latest versions, zero A2 versions and zero Sales-related versions under the proposed allowlist. No incoming FK or catalog-dependent view was identified; trigger functions preserve history using MAX(version_no)+1. External and dynamic reader review remains pending.
+
+Archive roundtrip CI: commit 116510351a6871251e2f7b4c6da933d5305aa788, run 48951853916 started; verify its conclusion before acceptance. The drill does not retain encrypted artifacts or alter production.
+
+Collect at 2026-12-12 08:23:14.263866+00: running; 163/256 event batches; seen 16638, saved 16803, database 339318451 bytes. Historical baseline 32466 rows, digest 833e17e3ec96e914d3e470aec90cba3d. No production cutover.
