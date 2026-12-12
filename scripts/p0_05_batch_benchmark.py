@@ -52,7 +52,10 @@ def snapshot(dsn):
         return parents,typed,versions
 
 def test_one(dsn, batch):
-    s=AmoCRMMapperStore(dsn,batch_mode=batch)
+    restricted_dsn=dsn.replace("postgres:fixture@","avenue_amocrm:fixture@")
+    s=AmoCRMMapperStore(restricted_dsn,batch_mode=batch)
+    assert s.conn.execute("SELECT current_user").fetchone()[0]=="avenue_amocrm"
+    s.conn.rollback()
     try:
         # Ensure legacy vs batch starts with identical old fixture records.
         run_pages(s,"leads_notes",notes(200))
@@ -96,7 +99,7 @@ if __name__=="__main__":
     assert old_state==new_state, "bulk and rowwise output/history mismatch"
     assert len(new_state[0])==3100
     assert len(new_state[2])>0
-    print("PASS: rowwise vs batch exact logical records, typed projections and version history")
+    print("PASS: restricted collector role, live RLS expressions and history trigger owner; rowwise vs batch logical parity")
     print("PASS: A2 immutability, repeat replay, duplicate conflict rollback, bounded session timeouts")
     print("BENCHMARK "+json.dumps({"source_rows":N,"transaction_rows":100,"rowwise_seconds":round(elapsed_old,4),
       "batched_seconds":round(elapsed_new,4),"speedup":round(elapsed_old/elapsed_new,3),
