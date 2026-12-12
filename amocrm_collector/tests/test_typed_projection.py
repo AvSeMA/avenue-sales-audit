@@ -68,3 +68,13 @@ class TypedProjectionTests(unittest.TestCase):
         got=self.payload(12,"pipeline_statuses",raw,spec,{"pipeline":"text","stage":"text"})
         self.assertEqual(got["pipeline"],"379278")
         self.assertEqual(got["stage"],"142")
+
+    def test_real_sale_field_value_shape_preserves_zero_and_decimal(self):
+        raw={"id":"ev-2","type":"sale_field_changed","entity_type":"lead","entity_id":5,
+             "created_at":1793476800,
+             "value_before":[{"sale_field_value":{"sale":0,"sale_with_minor_units":0}}],
+             "value_after":[{"sale_field_value":{"sale":125.25,"sale_with_minor_units":12525}}]}
+        spec={83:{"value":"event_id"},91:{"value":"old_budget"},92:{"value":"new_budget"}}
+        got=self.payload(4,"events",raw,spec,{"event_id":"text","old_budget":"numeric","new_budget":"numeric"})
+        self.assertEqual(got["old_budget"],Decimal("0"))
+        self.assertEqual(got["new_budget"],Decimal("125.25"))
