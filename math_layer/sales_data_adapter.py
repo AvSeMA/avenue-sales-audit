@@ -33,7 +33,7 @@ TABLES = {
     "deals": "src_02_amocrm_2_sdelki",
     "custom_fields": "src_03_amocrm_3_polzovatelskie_polya_kartochki_sd",
     "history": "src_04_amocrm_4_istoriya_izmeneniy_sdelok",
-    "stage_dictionary": "src_12_amocrm_12_spravochnik_voronok_i_etapov",
+    "stage_dictionary": "src_12_amocrm_12_spravochnik_voronki_i_etapov",
 }
 class SalesDataUnavailable(RuntimeError):
     """The source snapshot cannot safely support the requested calculation."""
