@@ -1,0 +1,42 @@
+name: P0-05 isolated batch benchmark and zero replay preflight
+on:
+  push:
+    branches: ['fix/p0-05-batch-resume-20261212']
+    paths: ['amocrm_collector/**','database/tests/p0-05-batch-fixture.sql','database/operations/p0-05-identity-indexes.sql','scripts/p0_05_*.py','.github/workflows/p0-05-batch-benchmark.yml']
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r amocrm_collector/requirements.txt pytest==8.3.5
+      - run: PYTHONPATH=. python -m pytest -q amocrm_collector/tests
+      - run: PYTHONPATH=. python scripts/p0_05_batch_benchmark.py
+      - name: Validate concurrent index script on the disposable database
+        run: PGPASSWORD=fixture psql -h 127.0.0.1 -p 5432 -U postgres -d p005_batched -v ON_ERROR_STOP=1 -f database/operations/p0-05-identity-indexes.sql
+  checkpoint-readonly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r amocrm_collector/requirements.txt
+      - name: Read-only checkpoint matching, no source API
+        env:
+          AMOCRM_DATABASE_URL: ${{ secrets.AMOCRM_DATABASE_URL }}
+        run: PYTHONPATH=. python scripts/p0_05_checkpoint_preflight.py
