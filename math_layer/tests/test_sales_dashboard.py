@@ -95,7 +95,7 @@ class SalesDashboardTests(unittest.TestCase):
         self.assertEqual(result.primary_service_breakdown["Услуга не указана"]["deal_count"], 1)
 
     def test_cancellation_requires_confirmed_source_mapping(self) -> None:
-        d = deal("d1", events=(SalesStageEvent("cancelled", dt("2026-02-02T10:00:00Z"), "m1"),))
+        d = deal("d1", events=(SalesStageEvent("booked", dt("2026-02-01T10:00:00Z"), "m0"), SalesStageEvent("lost", dt("2026-02-02T10:00:00Z"), "m1")))
         selected_period = period("2026-02-01", "2026-02-28")
         hidden = compute_sales_dashboard([d], selected_period)
         confirmed = compute_sales_dashboard([d], selected_period, cancelled_mapping_confirmed=True)
