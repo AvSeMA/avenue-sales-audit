@@ -465,7 +465,7 @@ BEGIN
       RAISE EXCEPTION 'invalid filters' USING ERRCODE='22023';
    END IF;
  END LOOP;
- IF coalesce(p_filters->>'date_from','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2} OR coalesce(p_filters->>'date_to','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2} THEN
+ IF coalesce(p_filters->>'date_from','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' OR coalesce(p_filters->>'date_to','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
    RAISE EXCEPTION 'invalid dates' USING ERRCODE='22023';
  END IF;
  BEGIN
@@ -479,15 +479,7 @@ BEGIN
  IF coalesce(p_filters->>'event_type','won') NOT IN ('created','booked','completed','won','lost','cancelled') THEN
    RAISE EXCEPTION 'invalid event type' USING ERRCODE='22023';
  END IF;
- IF p_filters ? 'published_version' AND coalesce(p_filters->>'published_version','') !~ '^[1-9][0-9]{0,17}
-   IF nullif(p_filters->>'manager_id','') IS NOT NULL AND p_filters->>'manager_id'<>mapping.crm_manager_id THEN
-     RAISE EXCEPTION 'manager scope denied' USING ERRCODE='42501';
-   END IF;
-   p_filters=jsonb_set(p_filters,'{manager_id}',to_jsonb(mapping.crm_manager_id),true);
- END IF;
- RETURN p_filters;
-END $fn$;
- THEN RAISE EXCEPTION 'invalid version' USING ERRCODE='22023'; END IF;
+ IF p_filters ? 'published_version' AND coalesce(p_filters->>'published_version','') !~ '^[1-9][0-9]{0,17}$' THEN RAISE EXCEPTION 'invalid version' USING ERRCODE='22023'; END IF;
  IF mapping.app_role='manager' THEN
    IF nullif(p_filters->>'manager_id','') IS NOT NULL AND p_filters->>'manager_id'<>mapping.crm_manager_id THEN
      RAISE EXCEPTION 'manager scope denied' USING ERRCODE='42501';
