@@ -446,6 +446,7 @@ end;
 $function$;
 
 -- Preserve P0-02 user JWT boundary and restrict prior versions by existing manager RLS.
+GRANT CREATE ON SCHEMA avenue_private TO avenue_dashboard;
 SET LOCAL ROLE avenue_dashboard;
 CREATE OR REPLACE FUNCTION avenue_private.authorized_sales_filters(p_filters jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $fn$
@@ -530,4 +531,5 @@ BEGIN
  RETURN jsonb_build_object('rows',result,'total_count',total,'available',true,'status','ready','data_version',v,'published_version',v::text);
 END $fn$;
 RESET ROLE;
+REVOKE CREATE ON SCHEMA avenue_private FROM avenue_dashboard;
 commit;
