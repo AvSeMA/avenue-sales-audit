@@ -1,0 +1,51 @@
+name: P0-04 isolated legacy parent repair
+on:
+  push:
+    branches: [integration/p0-sales-staging-20261212]
+    paths: ['database/drafts/p0_04_legacy_parent_repair.sql','database/tests/p0-04-legacy-parent-repair.sql','.github/workflows/p0-04-legacy-parent-repair.yml']
+permissions:
+  contents: read
+jobs:
+  sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local_fixture_only
+          POSTGRES_DB: p004_fixture
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d p004_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPASSWORD: local_fixture_only
+      PGUSER: postgres
+      PGDATABASE: p004_fixture
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -e
+          psql -v ON_ERROR_STOP=1 -f database/tests/p0_01_metadata_schema.sql
+          psql -v ON_ERROR_STOP=1 -f database/tests/p0_01_metadata_environment.sql
+          psql -v ON_ERROR_STOP=1 -f database/tests/p0-04-legacy-parent-repair.sql
+      - name: Reject active ingestion and duplicate identity
+        run: |
+          set -e
+          psql -v ON_ERROR_STOP=1 -c "INSERT INTO public.ingestion_runs(source_name,status) VALUES('fixture','running')"
+          if psql -v ON_ERROR_STOP=1 -f database/drafts/p0_04_legacy_parent_repair.sql > /tmp/repair.log 2>&1; then
+            echo "FAIL: active collector accepted"; exit 1
+          fi
+          grep -q 'collector active' /tmp/repair.log
+          psql -v ON_ERROR_STOP=1 -c "UPDATE public.ingestion_runs SET status='succeeded' WHERE source_name='fixture'"
+          psql -v ON_ERROR_STOP=1 -c "INSERT INTO public.src_02_amocrm_2_sdelki(record_id,f_022_id_sdelki) VALUES(99,'deal-1')"
+          if psql -v ON_ERROR_STOP=1 -f database/drafts/p0_04_legacy_parent_repair.sql > /tmp/repair.log 2>&1; then
+            echo "FAIL: duplicate identity accepted"; exit 1
+          fi
+          grep -q 'unsafe identity candidate' /tmp/repair.log
+          test "$(psql -Atc 'SELECT count(*) FROM public.source_records')" = 5
+          echo "PASS: active collector and duplicate key rejected; no additional parent persisted"
