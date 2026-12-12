@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r radist_collector/requirements.txt
-      - name: Check existing channel status without changing any settings
+      - name: Recheck existing channels after MAX Rassylki reconnection
         env:
           RADIST_API_KEY: ${{ secrets.RADIST_API_KEY }}
           RADIST_COMPANY_ID: ${{ vars.RADIST_COMPANY_ID || secrets.RADIST_COMPANY_ID }}
