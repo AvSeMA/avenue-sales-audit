@@ -781,3 +781,163 @@ CREATE TRIGGER snapshot_row BEFORE UPDATE OR DELETE ON public."src_11_amocrm_11_
 CREATE TRIGGER snapshot_row BEFORE UPDATE OR DELETE ON public."src_12_amocrm_12_spravochnik_voronki_i_etapov" FOR EACH ROW EXECUTE FUNCTION public.snapshot_source_section_row();
 CREATE TRIGGER snapshot_row BEFORE UPDATE OR DELETE ON public."src_13_amocrm_13_spravochnik_polzovatelskih_poley" FOR EACH ROW EXECUTE FUNCTION public.snapshot_source_section_row();
 CREATE TRIGGER snapshot_row BEFORE UPDATE OR DELETE ON public."src_14_amocrm_14_spravochnik_tipov_zadach_i_sobyt" FOR EACH ROW EXECUTE FUNCTION public.snapshot_source_section_row();
+
+-- Restricted caller and trigger owner, with the live RLS expressions.
+DO $roles$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='avenue_amocrm') THEN
+  CREATE ROLE avenue_amocrm LOGIN PASSWORD 'fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='avenue_history_writer') THEN
+  CREATE ROLE avenue_history_writer NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ END IF;
+END $roles$;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO avenue_amocrm,avenue_history_writer;
+GRANT SELECT ON public.field_sections,public.field_registry,public.record_identity_fields,public.source_record_versions TO avenue_amocrm;
+GRANT SELECT,INSERT,UPDATE ON public.source_records,public."src_01_amocrm_1_kontakty_vsya_klientskaya_baza",public."src_02_amocrm_2_sdelki",public."src_03_amocrm_3_polzovatelskie_polya_kartochki_sd",public."src_04_amocrm_4_istoriya_izmeneniy_sdelok",public."src_05_amocrm_5_istoriya_izmeneniy_kontaktov",public."src_06_amocrm_6_primechaniya",public."src_07_amocrm_7_zvonki_zaregistrirovannye_v_amocr",public."src_10_amocrm_10_besedy_i_chaty_amocrm",public."src_11_amocrm_11_spravochnik_sotrudnikov",public."src_12_amocrm_12_spravochnik_voronki_i_etapov",public."src_13_amocrm_13_spravochnik_polzovatelskih_poley",public."src_14_amocrm_14_spravochnik_tipov_zadach_i_sobyt" TO avenue_amocrm;
+GRANT USAGE,SELECT ON SEQUENCE public.source_records_record_id_seq TO avenue_amocrm;
+GRANT SELECT,UPDATE(ingested_at) ON public.source_records TO avenue_history_writer;
+GRANT SELECT ON public.field_registry,public."src_01_amocrm_1_kontakty_vsya_klientskaya_baza",public."src_02_amocrm_2_sdelki",public."src_03_amocrm_3_polzovatelskie_polya_kartochki_sd",public."src_04_amocrm_4_istoriya_izmeneniy_sdelok",public."src_05_amocrm_5_istoriya_izmeneniy_kontaktov",public."src_06_amocrm_6_primechaniya",public."src_07_amocrm_7_zvonki_zaregistrirovannye_v_amocr",public."src_10_amocrm_10_besedy_i_chaty_amocrm",public."src_11_amocrm_11_spravochnik_sotrudnikov",public."src_12_amocrm_12_spravochnik_voronki_i_etapov",public."src_13_amocrm_13_spravochnik_polzovatelskih_poley",public."src_14_amocrm_14_spravochnik_tipov_zadach_i_sobyt" TO avenue_history_writer;
+GRANT SELECT,INSERT ON public.source_record_versions TO avenue_history_writer;
+GRANT USAGE ON SEQUENCE public.source_record_versions_version_id_seq TO avenue_history_writer;
+ALTER TABLE public."field_registry" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."field_sections" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."record_identity_fields" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."source_record_versions" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."source_records" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."src_01_amocrm_1_kontakty_vsya_klientskaya_baza" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."src_02_amocrm_2_sdelki" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."src_03_amocrm_3_polzovatelskie_polya_kartochki_sd" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."src_04_amocrm_4_istoriya_izmeneniy_sdelok" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."src_05_amocrm_5_istoriya_izmeneniy_kontaktov" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."src_06_amocrm_6_primechaniya" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."src_07_amocrm_7_zvonki_zaregistrirovannye_v_amocr" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."src_10_amocrm_10_besedy_i_chaty_amocrm" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."src_11_amocrm_11_spravochnik_sotrudnikov" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."src_12_amocrm_12_spravochnik_voronki_i_etapov" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."src_13_amocrm_13_spravochnik_polzovatelskih_poley" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."src_14_amocrm_14_spravochnik_tipov_zadach_i_sobyt" ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "avenue_amocrm_read" ON public."field_registry" FOR SELECT TO "avenue_amocrm" USING (true);
+CREATE POLICY "history_read" ON public."field_registry" FOR SELECT TO "avenue_history_writer" USING (true);
+CREATE POLICY "avenue_amocrm_read" ON public."field_sections" FOR SELECT TO "avenue_amocrm" USING (true);
+CREATE POLICY "avenue_amocrm_read" ON public."record_identity_fields" FOR SELECT TO "avenue_amocrm" USING (true);
+CREATE POLICY "avenue_amocrm_read" ON public."source_record_versions" FOR SELECT TO "avenue_amocrm" USING ((EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE (s.record_id = source_record_versions.record_id))));
+CREATE POLICY "history_append" ON public."source_record_versions" FOR INSERT TO "avenue_history_writer" WITH CHECK (true);
+CREATE POLICY "history_read" ON public."source_record_versions" FOR SELECT TO "avenue_history_writer" USING (true);
+CREATE POLICY "avenue_amocrm_insert" ON public."source_records" FOR INSERT TO "avenue_amocrm" WITH CHECK (((section_id = ANY ('{1,2,3,4,5,6,7,10,11,12,13,14}'::integer[])) AND (analysis_run_id IS NULL) AND (update_policy =
+CASE
+    WHEN (section_id = ANY (ARRAY[4, 5])) THEN 'A2'::text
+    WHEN (section_id = ANY (ARRAY[11, 12, 13, 14])) THEN 'A3'::text
+    ELSE 'A1'::text
+END)));
+CREATE POLICY "avenue_amocrm_read" ON public."source_records" FOR SELECT TO "avenue_amocrm" USING (((section_id = ANY ('{1,2,3,4,5,6,7,10,11,12,13,14}'::integer[])) AND (analysis_run_id IS NULL)));
+CREATE POLICY "avenue_amocrm_update" ON public."source_records" FOR UPDATE TO "avenue_amocrm" USING (((section_id = ANY ('{1,2,3,4,5,6,7,10,11,12,13,14}'::integer[])) AND (analysis_run_id IS NULL))) WITH CHECK (((section_id = ANY ('{1,2,3,4,5,6,7,10,11,12,13,14}'::integer[])) AND (analysis_run_id IS NULL) AND (update_policy =
+CASE
+    WHEN (section_id = ANY (ARRAY[4, 5])) THEN 'A2'::text
+    WHEN (section_id = ANY (ARRAY[11, 12, 13, 14])) THEN 'A3'::text
+    ELSE 'A1'::text
+END)));
+CREATE POLICY "history_lock" ON public."source_records" FOR UPDATE TO "avenue_history_writer" USING (true) WITH CHECK (true);
+CREATE POLICY "history_read" ON public."source_records" FOR SELECT TO "avenue_history_writer" USING (true);
+CREATE POLICY "avenue_amocrm_insert" ON public."src_01_amocrm_1_kontakty_vsya_klientskaya_baza" FOR INSERT TO "avenue_amocrm" WITH CHECK (((section_id = 1) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_01_amocrm_1_kontakty_vsya_klientskaya_baza.record_id) AND (s.section_id = 1) AND (s.update_policy = 'A1'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "avenue_amocrm_read" ON public."src_01_amocrm_1_kontakty_vsya_klientskaya_baza" FOR SELECT TO "avenue_amocrm" USING ((section_id = 1));
+CREATE POLICY "avenue_amocrm_update" ON public."src_01_amocrm_1_kontakty_vsya_klientskaya_baza" FOR UPDATE TO "avenue_amocrm" USING ((section_id = 1)) WITH CHECK (((section_id = 1) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_01_amocrm_1_kontakty_vsya_klientskaya_baza.record_id) AND (s.section_id = 1) AND (s.update_policy = 'A1'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "history_read" ON public."src_01_amocrm_1_kontakty_vsya_klientskaya_baza" FOR SELECT TO "avenue_history_writer" USING (true);
+CREATE POLICY "avenue_amocrm_insert" ON public."src_02_amocrm_2_sdelki" FOR INSERT TO "avenue_amocrm" WITH CHECK (((section_id = 2) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_02_amocrm_2_sdelki.record_id) AND (s.section_id = 2) AND (s.update_policy = 'A1'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "avenue_amocrm_read" ON public."src_02_amocrm_2_sdelki" FOR SELECT TO "avenue_amocrm" USING ((section_id = 2));
+CREATE POLICY "avenue_amocrm_update" ON public."src_02_amocrm_2_sdelki" FOR UPDATE TO "avenue_amocrm" USING ((section_id = 2)) WITH CHECK (((section_id = 2) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_02_amocrm_2_sdelki.record_id) AND (s.section_id = 2) AND (s.update_policy = 'A1'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "history_read" ON public."src_02_amocrm_2_sdelki" FOR SELECT TO "avenue_history_writer" USING (true);
+CREATE POLICY "avenue_amocrm_insert" ON public."src_03_amocrm_3_polzovatelskie_polya_kartochki_sd" FOR INSERT TO "avenue_amocrm" WITH CHECK (((section_id = 3) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_03_amocrm_3_polzovatelskie_polya_kartochki_sd.record_id) AND (s.section_id = 3) AND (s.update_policy = 'A1'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "avenue_amocrm_read" ON public."src_03_amocrm_3_polzovatelskie_polya_kartochki_sd" FOR SELECT TO "avenue_amocrm" USING ((section_id = 3));
+CREATE POLICY "avenue_amocrm_update" ON public."src_03_amocrm_3_polzovatelskie_polya_kartochki_sd" FOR UPDATE TO "avenue_amocrm" USING ((section_id = 3)) WITH CHECK (((section_id = 3) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_03_amocrm_3_polzovatelskie_polya_kartochki_sd.record_id) AND (s.section_id = 3) AND (s.update_policy = 'A1'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "history_read" ON public."src_03_amocrm_3_polzovatelskie_polya_kartochki_sd" FOR SELECT TO "avenue_history_writer" USING (true);
+CREATE POLICY "avenue_amocrm_insert" ON public."src_04_amocrm_4_istoriya_izmeneniy_sdelok" FOR INSERT TO "avenue_amocrm" WITH CHECK (((section_id = 4) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_04_amocrm_4_istoriya_izmeneniy_sdelok.record_id) AND (s.section_id = 4) AND (s.update_policy = 'A2'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "avenue_amocrm_read" ON public."src_04_amocrm_4_istoriya_izmeneniy_sdelok" FOR SELECT TO "avenue_amocrm" USING ((section_id = 4));
+CREATE POLICY "avenue_amocrm_update" ON public."src_04_amocrm_4_istoriya_izmeneniy_sdelok" FOR UPDATE TO "avenue_amocrm" USING ((section_id = 4)) WITH CHECK (((section_id = 4) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_04_amocrm_4_istoriya_izmeneniy_sdelok.record_id) AND (s.section_id = 4) AND (s.update_policy = 'A2'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "history_read" ON public."src_04_amocrm_4_istoriya_izmeneniy_sdelok" FOR SELECT TO "avenue_history_writer" USING (true);
+CREATE POLICY "avenue_amocrm_insert" ON public."src_05_amocrm_5_istoriya_izmeneniy_kontaktov" FOR INSERT TO "avenue_amocrm" WITH CHECK (((section_id = 5) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_05_amocrm_5_istoriya_izmeneniy_kontaktov.record_id) AND (s.section_id = 5) AND (s.update_policy = 'A2'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "avenue_amocrm_read" ON public."src_05_amocrm_5_istoriya_izmeneniy_kontaktov" FOR SELECT TO "avenue_amocrm" USING ((section_id = 5));
+CREATE POLICY "avenue_amocrm_update" ON public."src_05_amocrm_5_istoriya_izmeneniy_kontaktov" FOR UPDATE TO "avenue_amocrm" USING ((section_id = 5)) WITH CHECK (((section_id = 5) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_05_amocrm_5_istoriya_izmeneniy_kontaktov.record_id) AND (s.section_id = 5) AND (s.update_policy = 'A2'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "history_read" ON public."src_05_amocrm_5_istoriya_izmeneniy_kontaktov" FOR SELECT TO "avenue_history_writer" USING (true);
+CREATE POLICY "avenue_amocrm_insert" ON public."src_06_amocrm_6_primechaniya" FOR INSERT TO "avenue_amocrm" WITH CHECK (((section_id = 6) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_06_amocrm_6_primechaniya.record_id) AND (s.section_id = 6) AND (s.update_policy = 'A1'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "avenue_amocrm_read" ON public."src_06_amocrm_6_primechaniya" FOR SELECT TO "avenue_amocrm" USING ((section_id = 6));
+CREATE POLICY "avenue_amocrm_update" ON public."src_06_amocrm_6_primechaniya" FOR UPDATE TO "avenue_amocrm" USING ((section_id = 6)) WITH CHECK (((section_id = 6) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_06_amocrm_6_primechaniya.record_id) AND (s.section_id = 6) AND (s.update_policy = 'A1'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "history_read" ON public."src_06_amocrm_6_primechaniya" FOR SELECT TO "avenue_history_writer" USING (true);
+CREATE POLICY "avenue_amocrm_insert" ON public."src_07_amocrm_7_zvonki_zaregistrirovannye_v_amocr" FOR INSERT TO "avenue_amocrm" WITH CHECK (((section_id = 7) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_07_amocrm_7_zvonki_zaregistrirovannye_v_amocr.record_id) AND (s.section_id = 7) AND (s.update_policy = 'A1'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "avenue_amocrm_read" ON public."src_07_amocrm_7_zvonki_zaregistrirovannye_v_amocr" FOR SELECT TO "avenue_amocrm" USING ((section_id = 7));
+CREATE POLICY "avenue_amocrm_update" ON public."src_07_amocrm_7_zvonki_zaregistrirovannye_v_amocr" FOR UPDATE TO "avenue_amocrm" USING ((section_id = 7)) WITH CHECK (((section_id = 7) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_07_amocrm_7_zvonki_zaregistrirovannye_v_amocr.record_id) AND (s.section_id = 7) AND (s.update_policy = 'A1'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "history_read" ON public."src_07_amocrm_7_zvonki_zaregistrirovannye_v_amocr" FOR SELECT TO "avenue_history_writer" USING (true);
+CREATE POLICY "avenue_amocrm_insert" ON public."src_10_amocrm_10_besedy_i_chaty_amocrm" FOR INSERT TO "avenue_amocrm" WITH CHECK (((section_id = 10) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_10_amocrm_10_besedy_i_chaty_amocrm.record_id) AND (s.section_id = 10) AND (s.update_policy = 'A1'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "avenue_amocrm_read" ON public."src_10_amocrm_10_besedy_i_chaty_amocrm" FOR SELECT TO "avenue_amocrm" USING ((section_id = 10));
+CREATE POLICY "avenue_amocrm_update" ON public."src_10_amocrm_10_besedy_i_chaty_amocrm" FOR UPDATE TO "avenue_amocrm" USING ((section_id = 10)) WITH CHECK (((section_id = 10) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_10_amocrm_10_besedy_i_chaty_amocrm.record_id) AND (s.section_id = 10) AND (s.update_policy = 'A1'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "history_read" ON public."src_10_amocrm_10_besedy_i_chaty_amocrm" FOR SELECT TO "avenue_history_writer" USING (true);
+CREATE POLICY "avenue_amocrm_insert" ON public."src_11_amocrm_11_spravochnik_sotrudnikov" FOR INSERT TO "avenue_amocrm" WITH CHECK (((section_id = 11) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_11_amocrm_11_spravochnik_sotrudnikov.record_id) AND (s.section_id = 11) AND (s.update_policy = 'A3'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "avenue_amocrm_read" ON public."src_11_amocrm_11_spravochnik_sotrudnikov" FOR SELECT TO "avenue_amocrm" USING ((section_id = 11));
+CREATE POLICY "avenue_amocrm_update" ON public."src_11_amocrm_11_spravochnik_sotrudnikov" FOR UPDATE TO "avenue_amocrm" USING ((section_id = 11)) WITH CHECK (((section_id = 11) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_11_amocrm_11_spravochnik_sotrudnikov.record_id) AND (s.section_id = 11) AND (s.update_policy = 'A3'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "history_read" ON public."src_11_amocrm_11_spravochnik_sotrudnikov" FOR SELECT TO "avenue_history_writer" USING (true);
+CREATE POLICY "avenue_amocrm_insert" ON public."src_12_amocrm_12_spravochnik_voronki_i_etapov" FOR INSERT TO "avenue_amocrm" WITH CHECK (((section_id = 12) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_12_amocrm_12_spravochnik_voronki_i_etapov.record_id) AND (s.section_id = 12) AND (s.update_policy = 'A3'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "avenue_amocrm_read" ON public."src_12_amocrm_12_spravochnik_voronki_i_etapov" FOR SELECT TO "avenue_amocrm" USING ((section_id = 12));
+CREATE POLICY "avenue_amocrm_update" ON public."src_12_amocrm_12_spravochnik_voronki_i_etapov" FOR UPDATE TO "avenue_amocrm" USING ((section_id = 12)) WITH CHECK (((section_id = 12) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_12_amocrm_12_spravochnik_voronki_i_etapov.record_id) AND (s.section_id = 12) AND (s.update_policy = 'A3'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "history_read" ON public."src_12_amocrm_12_spravochnik_voronki_i_etapov" FOR SELECT TO "avenue_history_writer" USING (true);
+CREATE POLICY "avenue_amocrm_insert" ON public."src_13_amocrm_13_spravochnik_polzovatelskih_poley" FOR INSERT TO "avenue_amocrm" WITH CHECK (((section_id = 13) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_13_amocrm_13_spravochnik_polzovatelskih_poley.record_id) AND (s.section_id = 13) AND (s.update_policy = 'A3'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "avenue_amocrm_read" ON public."src_13_amocrm_13_spravochnik_polzovatelskih_poley" FOR SELECT TO "avenue_amocrm" USING ((section_id = 13));
+CREATE POLICY "avenue_amocrm_update" ON public."src_13_amocrm_13_spravochnik_polzovatelskih_poley" FOR UPDATE TO "avenue_amocrm" USING ((section_id = 13)) WITH CHECK (((section_id = 13) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_13_amocrm_13_spravochnik_polzovatelskih_poley.record_id) AND (s.section_id = 13) AND (s.update_policy = 'A3'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "history_read" ON public."src_13_amocrm_13_spravochnik_polzovatelskih_poley" FOR SELECT TO "avenue_history_writer" USING (true);
+CREATE POLICY "avenue_amocrm_insert" ON public."src_14_amocrm_14_spravochnik_tipov_zadach_i_sobyt" FOR INSERT TO "avenue_amocrm" WITH CHECK (((section_id = 14) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_14_amocrm_14_spravochnik_tipov_zadach_i_sobyt.record_id) AND (s.section_id = 14) AND (s.update_policy = 'A3'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "avenue_amocrm_read" ON public."src_14_amocrm_14_spravochnik_tipov_zadach_i_sobyt" FOR SELECT TO "avenue_amocrm" USING ((section_id = 14));
+CREATE POLICY "avenue_amocrm_update" ON public."src_14_amocrm_14_spravochnik_tipov_zadach_i_sobyt" FOR UPDATE TO "avenue_amocrm" USING ((section_id = 14)) WITH CHECK (((section_id = 14) AND (EXISTS ( SELECT 1
+   FROM source_records s
+  WHERE ((s.record_id = src_14_amocrm_14_spravochnik_tipov_zadach_i_sobyt.record_id) AND (s.section_id = 14) AND (s.update_policy = 'A3'::text) AND (s.analysis_run_id IS NULL))))));
+CREATE POLICY "history_read" ON public."src_14_amocrm_14_spravochnik_tipov_zadach_i_sobyt" FOR SELECT TO "avenue_history_writer" USING (true);
+ALTER FUNCTION public.preserve_source_record_history() OWNER TO avenue_history_writer;
+ALTER FUNCTION public.snapshot_source_section_row() OWNER TO avenue_history_writer;
+REVOKE EXECUTE ON FUNCTION public.preserve_source_record_history(),public.snapshot_source_section_row() FROM PUBLIC,avenue_amocrm;
