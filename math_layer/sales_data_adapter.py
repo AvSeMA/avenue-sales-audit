@@ -57,11 +57,17 @@ class RestrictedPostgresReader:
             raise SalesDataUnavailable("MATH_DATABASE_URL is required")
         import psycopg
         from psycopg.rows import dict_row
-        self.conn = psycopg.connect(database_url, row_factory=dict_row)
+        from urllib.parse import urlsplit, unquote
+        u = urlsplit(database_url)
+        host, user = u.hostname or "", unquote(u.username or "")
+        ref = "yhiigmcaejbkeqprzyvi"
+        if u.path != "/postgres" or u.port != 5432 or not ((host.endswith(".pooler.supabase.com") and user == "avenue_math_login."+ref) or (host == "db."+ref+".supabase.co" and user == "avenue_math_login")):
+            raise SalesDataUnavailable("unexpected math database target")
+        self.conn = psycopg.connect(host=host,port=5432,user=user,password=unquote(u.password or ""),dbname="postgres",sslmode="require",connect_timeout=12,row_factory=dict_row)
         try:
             self.conn.read_only = True
             self.conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
-            role = self.conn.execute("SELECT current_user AS role, rolbypassrls, rolsuper, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname=current_user").fetchone()
+            role = self.conn.execute("SELECT current_user AS role, rolbypassrls, rolsuper, rolcreatedb, rolcreaterole FROM pg_catalog.pg_roles WHERE rolname=current_user").fetchone()
             if role["role"] != "avenue_math_login" or any(role[k] for k in ("rolbypassrls","rolsuper","rolcreatedb","rolcreaterole")):
                 raise SalesDataUnavailable("Unexpected math reader role")
         except Exception:
@@ -72,6 +78,7 @@ class RestrictedPostgresReader:
         self.conn.close()
 
     def select(self, table, *, schema="public", params=None):
+        import psycopg
         from psycopg import sql
         params = dict(params or {})
         if schema == "public" and table in TABLES.values():
@@ -84,7 +91,10 @@ class RestrictedPostgresReader:
             query = sql.SQL("SELECT * FROM analytics.sales_publication_state WHERE state_id=1")
         else:
             raise SalesDataUnavailable("Source is not approved for math reader")
-        return self.conn.execute(query).fetchall()
+        try:
+            return self.conn.execute(query).fetchall()
+        except psycopg.Error as exc:
+            raise SalesDataUnavailable(f"read failed: {schema}.{table} ({exc.sqlstate})") from exc
 
 
 def load_sales_source_snapshot(reader: RestrictedPostgresReader) -> SalesSourceSnapshot:
