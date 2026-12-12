@@ -1,0 +1,35 @@
+name: P0-08 isolated atomic publication
+on:
+  push:
+    branches: [integration/p0-sales-staging-20261212]
+    paths: ['database/staging/p0_08_atomic_sales_publication.sql','database/tests/p0-08-atomic-rls.sql','tests/fixtures/p0_08_analytics_constraints.sql','.github/workflows/p0-08-atomic.yml']
+permissions:
+  contents: read
+jobs:
+  sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local_fixture_only
+          POSTGRES_DB: p008_fixture
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d p008_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: local_fixture_only
+      PGDATABASE: p008_fixture
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -e
+          for file in database/tests/p0_01_metadata_schema.sql database/tests/p0_01_metadata_environment.sql database/tests/p0_01_metadata_analytics_rpc.sql database/migrations/20261211_p0_01_contain_client_table_access.sql tests/fixtures/p0_08_analytics_constraints.sql database/tests/p0-08-atomic-rls.sql; do
+            psql -v ON_ERROR_STOP=1 -f "$file"
+          done
