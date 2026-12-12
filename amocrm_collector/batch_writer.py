@@ -163,7 +163,12 @@ def flush(store, prepared):
                 def desired(c):
                     ex=sql.SQL("EXCLUDED.{}").format(sql.Identifier(c))
                     if store.fill_missing:
-                        return sql.SQL("COALESCE({}.{}, {})").format(sql.Identifier(table),sql.Identifier(c),ex)
+                        current=sql.SQL("{}.{}").format(sql.Identifier(table),sql.Identifier(c))
+                        pair=store._paired_column(section,c)
+                        if pair:
+                            return sql.SQL("CASE WHEN {}.{} IS NOT NULL THEN {} ELSE COALESCE({}, {}) END").format(
+                                sql.Identifier(table),sql.Identifier(pair),current,current,ex)
+                        return sql.SQL("COALESCE({}, {})").format(current,ex)
                     return ex
                 assignments=sql.SQL(",").join(sql.SQL("{}={}").format(sql.Identifier(c),desired(c)) for c in updates)
                 left=sql.SQL(",").join(sql.SQL("{}.{}").format(sql.Identifier(table),sql.Identifier(c)) for c in updates)
