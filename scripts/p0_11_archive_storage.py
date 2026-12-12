@@ -9,6 +9,7 @@ import secrets
 import time
 import tempfile
 import urllib.request
+import urllib.error
 from urllib.parse import urlsplit,unquote
 import psycopg
 
@@ -65,7 +66,9 @@ def restore_verified(archive,key,expected,directory):
             raise RuntimeError("unexpected_archive_members")
         t.extractall(directory,filter="data")
     actual=json.loads((directory/"manifest.json").read_text())
-    if actual!=json.loads(json.dumps(expected)) or sha(directory/"history.copy")!=actual["history_sha256"] or sha(directory/"parents.copy")!=actual["parents_sha256"]:
+    comparable={k:v for k,v in actual.items() if k!="snapshot_utc"}
+    expected_content={k:v for k,v in json.loads(json.dumps(expected)).items() if k!="snapshot_utc"}
+    if comparable!=expected_content or sha(directory/"history.copy")!=actual["history_sha256"] or sha(directory/"parents.copy")!=actual["parents_sha256"]:
         raise RuntimeError("archive_digest_mismatch")
     return actual
 
@@ -151,18 +154,25 @@ def main():
             db.rollback()
         encrypted=root/"archive.gpg"
         pack(root,encrypted,key)
-        digest=sha(encrypted)
-        name="v1/"+info["ordered_row_sha256"]+"-"+digest+".gpg"
-        storage_request("POST",name,token,pub,encrypted.read_bytes())
+        # Content-derived object name means a retry cannot create another copy
+        # of an unchanged batch. No overwrite, update or delete API is used.
+        name="v1/"+info["ordered_row_sha256"]+"-"+info["parents_sha256"]+".gpg"
         downloaded=root/"download.gpg"
-        downloaded.write_bytes(storage_request("GET",name,token,pub))
-        if sha(downloaded)!=digest:
-            raise RuntimeError("uploaded_ciphertext_mismatch")
-        restore_verified(downloaded,key,info,root/"restored")
+        try:
+            downloaded.write_bytes(storage_request("GET",name,token,pub))
+        except urllib.error.HTTPError as exc:
+            if exc.code!=404:
+                raise
+            storage_request("POST",name,token,pub,encrypted.read_bytes())
+            downloaded.write_bytes(storage_request("GET",name,token,pub))
+            if sha(downloaded)!=sha(encrypted):
+                raise RuntimeError("uploaded_ciphertext_mismatch")
+        digest=sha(downloaded)
+        info=restore_verified(downloaded,key,info,root/"restored")
         verify_sql_restore(root/"restored",info)
         # No production cutover. Report only metadata; no raw content.
         print("PASS: persisted encrypted object, download, authenticated decryption and file digests")
-        print(json.dumps({"object":name,"cipher_sha256":digest,"bytes":encrypted.stat().st_size,"rows":info["rows"],
+        print(json.dumps({"object":name,"cipher_sha256":digest,"bytes":downloaded.stat().st_size,"rows":info["rows"],
                           "snapshot_utc":info["snapshot_utc"],"ordered_row_sha256":info["ordered_row_sha256"]}))
         print("PARTIAL: off-project backup, key recovery and cutover still required")
 
