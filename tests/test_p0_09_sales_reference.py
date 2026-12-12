@@ -16,8 +16,13 @@ class SalesReferenceTest(unittest.TestCase):
                 events=(SalesStageEvent("won", at, "historical"),),
                 services_at_first_won=tuple(SalesService(*s) for s in row["services"]),
                 service_snapshot_complete=True, area_m2_at_first_won=row["area"]))
+        for row in fixture["cancellation_deals"]:
+            def at(day):
+                return Period.for_samara_dates(date.fromisoformat(day),date.fromisoformat(day)).start
+            deals.append(SalesDeal(row["id"],"379278",at(row["created"]),"historical",row["budget"],
+                events=tuple(SalesStageEvent(kind,at(day),"historical",str(i)) for i,(kind,day) in enumerate(row["events"]))))
         period = Period.for_samara_dates(*(date.fromisoformat(d) for d in fixture["period"]))
-        actual = compute_sales_dashboard(deals, period).metrics
+        actual = compute_sales_dashboard(deals, period, cancelled_mapping_confirmed=True).metrics
         self.assertEqual(set(actual), set(METRIC_NAMES))
         for key, expected in fixture["expected"].items():
             with self.subTest(metric=key):
