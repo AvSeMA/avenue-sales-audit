@@ -97,6 +97,22 @@ class RestrictedPostgresReader:
             raise SalesDataUnavailable(f"read failed: {schema}.{table} ({exc.sqlstate})") from exc
 
 
+class ReadOnlyProjectionReader(RestrictedPostgresReader):
+    """Use only the explicit protected SQL projections; never fall back to broken typed rows."""
+
+    def select(self, table, *, schema="public", params=None):
+        if schema=="public" and table in TABLES.values():
+            if dict(params or {})!={"order":"record_id.asc"}:
+                raise SalesDataUnavailable("Unsupported projection query")
+            from psycopg import sql, Error
+            view=next(key for key,name in TABLES.items() if name==table)
+            try:
+                return self.conn.execute(sql.SQL("SELECT * FROM avenue_sales_projection.{} ORDER BY record_id").format(sql.Identifier(view))).fetchall()
+            except Error as exc:
+                raise SalesDataUnavailable(f"approved projection unavailable: {view} ({exc.sqlstate})") from exc
+        return super().select(table,schema=schema,params=params)
+
+
 def load_sales_source_snapshot(reader: RestrictedPostgresReader) -> SalesSourceSnapshot:
     """Load only the approved amoCRM sources and current publication marker."""
     deals = reader.select(TABLES["deals"], params={"order": "record_id.asc"})
@@ -267,6 +283,47 @@ def _owner_at(deal_row: Mapping[str, Any], deal_history: Sequence[Mapping[str, A
     return owner
 
 
+
+def _projected_service_ids_at(row, column, present_key, *, deal_history, field_id, at):
+    """Resolve only documented IDs. Unclassified free text and uncertain rewinds are not zero."""
+    ids = _json_values(row.get(column+"_id"))
+    if row.get(present_key) and not ids:
+        return None
+    if any(not ident.isdigit() for ident in ids):
+        return None
+    changes=[]
+    for event in deal_history:
+        if str(event.get("f_095_id_izmenennogo_polzovatelskogo_pol") or "")!=field_id:
+            continue
+        changed=_dt(event.get("f_085_data_i_vremya_izmeneniya_at"),"custom-field change timestamp")
+        if changed==at:
+            return None
+        if changed>at:
+            changes.append((changed,event))
+    if len({t for t,_ in changes})!=len(changes):
+        return None
+    for _,event in sorted(changes,key=lambda pair:pair[0],reverse=True):
+        before=_json_values(event.get("f_096_predydushchee_znachenie_polya_id"))
+        after=_json_values(event.get("f_097_novoe_znachenie_polya_id"))
+        if event.get("projection_ambiguous") or not event.get("projection_old_custom_present") or not event.get("projection_new_custom_present") or not before or not after or any(not v.isdigit() for v in before+after) or set(ids)!=set(after):
+            return None
+        ids=before
+    return ids
+
+
+def _validate_projected_history(history):
+    for row in history:
+        if "source_event_type" not in row:
+            continue
+        if row.get("projection_ambiguous"):
+            raise SalesDataUnavailable("ambiguous event projection requires reconciliation")
+        if not row.get("f_083_id_sobytiya_izmeneniya_sdelki") or not row.get("f_084_id_sdelki"):
+            raise SalesDataUnavailable("invalid projected event identity")
+        _dt(row.get("f_085_data_i_vremya_izmeneniya_at"),"projected event timestamp")
+        if row.get("source_event_type")=="lead_status_changed" and (not row.get("f_088_novyy_etap_id") or not row.get("f_099_novaya_voronka_id")):
+            raise SalesDataUnavailable("incomplete projected stage event")
+
+
 def normalize_sales_deals(
     snapshot: SalesSourceSnapshot,
     *,
@@ -286,6 +343,7 @@ def normalize_sales_deals(
         raise ValueError(f"unsupported stage event types: {sorted(invalid_kinds)}")
     if not snapshot.history:
         raise SalesDataUnavailable("amoCRM deal history table is empty; first stage attainment cannot be proven")
+    _validate_projected_history(snapshot.history)
     state = snapshot.publication_state
     history_start = _coverage_start(state.get("history_start"))
     if _staging_coverage is not None:
@@ -357,6 +415,10 @@ def normalize_sales_deals(
             key=lambda item: (_dt(item.get("f_085_data_i_vremya_izmeneniya_at"), "history timestamp"), str(item.get("f_083_id_sobytiya_izmeneniya_sdelki") or "")),
         )
         for item in raw_events:
+            if "source_event_type" in item and item.get("source_event_type")!="lead_status_changed":
+                continue
+            if item.get("f_099_novaya_voronka_id") not in (None,"",PIPELINE_ID):
+                continue
             stage_id = item.get("f_088_novyy_etap_id")
             kind = stage_event_map.get(str(stage_id))
             at = item.get("f_085_data_i_vremya_izmeneniya_at")
@@ -377,18 +439,25 @@ def normalize_sales_deals(
         area_snapshot = None
         if field_row is not None and won_event is not None and history_complete:
             history_for_deal = history_by_deal.get(deal_id, [])
-            primary_ids = _values_at(
-                field_row.get("f_044_osnovnaya_usluga"), field_row.get("f_044_osnovnaya_usluga_id"),
-                deal_history=history_for_deal, field_id="2302383", at=won_event.at,
-            )
-            additional_ids = _values_at(
-                field_row.get("f_045_dopolnitelnye_uslugi"), field_row.get("f_045_dopolnitelnye_uslugi_id"),
-                deal_history=history_for_deal, field_id="2302385", at=won_event.at,
-            )
-            service_snapshot = tuple(
-                [SalesService(service_id=value, role="primary") for value in primary_ids]
-                + [SalesService(service_id=value, role="additional") for value in additional_ids]
-            )
+            if field_row.get("projection_v1"):
+                primary_ids = _projected_service_ids_at(field_row,"f_044_osnovnaya_usluga","projection_primary_present",
+                    deal_history=history_for_deal,field_id="2302383",at=won_event.at)
+                additional_ids = _projected_service_ids_at(field_row,"f_045_dopolnitelnye_uslugi","projection_additional_present",
+                    deal_history=history_for_deal,field_id="2302385",at=won_event.at)
+            else:
+                primary_ids = _values_at(
+                    field_row.get("f_044_osnovnaya_usluga"), field_row.get("f_044_osnovnaya_usluga_id"),
+                    deal_history=history_for_deal, field_id="2302383", at=won_event.at,
+                )
+                additional_ids = _values_at(
+                    field_row.get("f_045_dopolnitelnye_uslugi"), field_row.get("f_045_dopolnitelnye_uslugi_id"),
+                    deal_history=history_for_deal, field_id="2302385", at=won_event.at,
+                )
+            if primary_ids is not None and additional_ids is not None:
+                service_snapshot = tuple(
+                    [SalesService(service_id=value, role="primary") for value in primary_ids]
+                    + [SalesService(service_id=value, role="additional") for value in additional_ids]
+                )
             area_snapshot = _area_at(
                 field_row.get("f_047_ploshchad_pomeshcheniya"),
                 deal_history=history_for_deal, field_id="1596476", at=won_event.at,
@@ -429,7 +498,7 @@ def compute_sales_dashboard_from_supabase(
     cancelled_mapping_confirmed: bool = False,
 ) -> SalesDashboardResult:
     """Load the current source snapshot and invoke the existing math layer."""
-    db = reader or RestrictedPostgresReader(os.environ.get("MATH_DATABASE_URL", ""))
+    db = reader or ReadOnlyProjectionReader(os.environ.get("MATH_DATABASE_URL", ""))
     try:
         snapshot = load_sales_source_snapshot(db)
     finally:
