@@ -1,0 +1,34 @@
+name: P1-10 isolated Data Quality SQL regression
+on:
+  pull_request:
+    paths:
+      - 'database/migrations/20261212_p1_10_data_quality_center.sql'
+      - 'database/tests/p1_10_quality_*.sql'
+      - '.github/workflows/p1-10-data-quality-sql.yml'
+permissions:
+  contents: read
+jobs:
+  quality-sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic_test_only
+          POSTGRES_DB: quality_test
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic_test_only
+      PGDATABASE: quality_test
+    steps:
+      - uses: actions/checkout@v4
+      - run: psql -v ON_ERROR_STOP=1 -f database/tests/p1_10_quality_fixture.sql
+      - run: psql -v ON_ERROR_STOP=1 -f database/migrations/20261212_p1_10_data_quality_center.sql
+      - run: psql -v ON_ERROR_STOP=1 -f database/tests/p1_10_quality_regression.sql

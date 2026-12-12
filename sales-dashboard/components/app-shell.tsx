@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Dashboard from "@/components/dashboard";
+import DataQualityScreen from "@/features/data-quality/data-quality-screen";
 import { DashboardNavigation, SectionId, SectionScreen } from "@/components/section-screens";
 
 export default function AppShell() {
@@ -32,7 +33,7 @@ export default function AppShell() {
           {demo ? "Выйти из демо" : "Включить демо-режим"}
         </button>
       </div>
-      {ready ? (active === "sales" ? <Dashboard demo={demo} /> : <SectionScreen id={active} demo={demo} />) : <div className="p-8 text-sm text-slate-500">Загрузка интерфейса…</div>}
+      {ready ? (active === "sales" ? <Dashboard demo={demo} /> : active === "data-health" ? <DataQualityScreen demo={demo} /> : <SectionScreen id={active} demo={demo} />) : <div className="p-8 text-sm text-slate-500">Загрузка интерфейса…</div>}
     </main>
   </div>;
 }

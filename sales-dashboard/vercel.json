@@ -1,0 +1,7 @@
+{
+  "git": {
+    "deploymentEnabled": {
+      "feat/p1-10-data-quality-center": false
+    }
+  }
+}
