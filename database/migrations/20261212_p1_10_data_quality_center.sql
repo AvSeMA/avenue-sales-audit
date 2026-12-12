@@ -238,7 +238,7 @@ GRANT EXECUTE ON FUNCTION avenue_quality_private_v1.quarantine(uuid,integer,inte
 GRANT EXECUTE ON FUNCTION analytics.get_data_quality_summary_v1(uuid,boolean) TO service_role;
 GRANT EXECUTE ON FUNCTION analytics.get_quarantine_errors_v1(uuid,integer,integer) TO service_role;
 -- Fail closed if unexpected default ACLs or inherited client permissions exist.
-DO $
+DO $$
 BEGIN
   IF EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc p
@@ -256,5 +256,5 @@ BEGIN
     OR has_schema_privilege('authenticated','avenue_quality_private_v1','USAGE') THEN
     RAISE EXCEPTION 'P1-10 unexpected ACL; review role grants before rollout';
   END IF;
-END $;
+END $$;
 COMMIT;
