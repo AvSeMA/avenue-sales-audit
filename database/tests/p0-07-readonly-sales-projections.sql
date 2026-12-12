@@ -22,7 +22,9 @@ INSERT INTO public.source_records(record_id,section_id,record_kind,record_key,id
  (107,4,'events','e5','source','e5','A2','{"id":"e5","entity_type":"lead","entity_id":7,"type":"custom_field_2302385_value_changed","created_at":1793476805,"value_after":[{"custom_field_value":{"field_id":2302385,"enum_id":201}},{"custom_field_value":{"field_id":2302385,"enum_id":202}}]}'),
  (108,12,'pipeline_statuses','pipeline_statuses:142','derived',NULL,'A3','{"id":142,"pipeline_id":379278,"name":"Won"}'),
  (109,1,'contacts','8','source','8','A1','{"id":8,"private":"never projected"}'),
- (110,4,'events','wrong','source','wrong','A2','{"id":"different","entity_type":"lead","entity_id":7,"created_at":"invalid"}');
+ (110,4,'events','wrong','source','wrong','A2','{"id":"different","entity_type":"lead","entity_id":7,"created_at":"invalid"}'),
+ (111,4,'events','e6','source','e6','A2','{"id":"e6","entity_type":"lead","entity_id":7,"type":"custom_field_2302381_value_changed","created_at":1793476806,"value_before":[{"custom_field_value":{"field_id":2302381,"enum_id":101}}],"value_after":[{"custom_field_value":{"field_id":2302381,"enum_id":101}},{"custom_field_value":{"field_id":2302381,"enum_id":102}}]}'),
+ (112,4,'events','e7','source','e7','A2','{"id":"e7","entity_type":"lead","entity_id":7,"type":"custom_field_2302385_value_changed","created_at":1793476807,"value_after":[{"custom_field_value":{"field_id":2302385,"text":"fixture extra","enum_id":null}}]}');
 CREATE TEMP TABLE fixture_before AS SELECT record_id,md5(to_jsonb(s)::text) digest FROM public.source_records s;
 BEGIN;
 \ir ../drafts/p0_07_readonly_sales_projections.sql
@@ -32,12 +34,14 @@ DO $$
 BEGIN
  IF (SELECT count(*) FROM avenue_sales_projection.deals)<>1 OR NOT EXISTS(SELECT 1 FROM avenue_sales_projection.deals WHERE f_022_id_sdelki='7' AND f_024_byudzhet_sdelki=0 AND f_025_id_voronki='379278' AND f_027_id_otvetstvennogo_menedzhera='9' AND f_030_data_i_vremya_sozdaniya_sdelki_at=to_timestamp(1793476800) AND f_040_priznak_udaleniya_sdelki=false) THEN RAISE EXCEPTION 'deal projection failed'; END IF;
  IF NOT EXISTS(SELECT 1 FROM avenue_sales_projection.custom_fields WHERE f_044_osnovnaya_usluga_id::jsonb='["101"]' AND f_045_dopolnitelnye_uslugi_id::jsonb='["201"]' AND f_047_ploshchad_pomeshcheniya='125.5') THEN RAISE EXCEPTION 'custom fields failed'; END IF;
- IF (SELECT count(*) FROM avenue_sales_projection.history)<>6 THEN RAISE EXCEPTION 'event rows missing'; END IF;
+ IF (SELECT count(*) FROM avenue_sales_projection.history)<>8 THEN RAISE EXCEPTION 'event rows missing'; END IF;
  IF NOT EXISTS(SELECT 1 FROM avenue_sales_projection.history WHERE f_083_id_sobytiya_izmeneniya_sdelki='e1' AND f_084_id_sdelki='7' AND f_087_predydushchiy_etap_id='10' AND f_088_novyy_etap_id='142' AND f_085_data_i_vremya_izmeneniya_at=to_timestamp(1793476801) AND NOT projection_ambiguous) THEN RAISE EXCEPTION 'stage event failed'; END IF;
  IF NOT EXISTS(SELECT 1 FROM avenue_sales_projection.history WHERE f_083_id_sobytiya_izmeneniya_sdelki='e2' AND f_091_predydushchiy_byudzhet=0 AND f_092_novyy_byudzhet=125.25) THEN RAISE EXCEPTION 'budget event failed'; END IF;
  IF NOT EXISTS(SELECT 1 FROM avenue_sales_projection.history WHERE f_083_id_sobytiya_izmeneniya_sdelki='e3' AND f_089_predydushchiy_otvetstvennyy_id='9' AND f_090_novyy_otvetstvennyy_id='8') THEN RAISE EXCEPTION 'manager event failed'; END IF;
  IF NOT EXISTS(SELECT 1 FROM avenue_sales_projection.history WHERE f_083_id_sobytiya_izmeneniya_sdelki='e4' AND f_095_id_izmenennogo_polzovatelskogo_pol='2302383' AND f_096_predydushchee_znachenie_polya_id='100' AND f_097_novoe_znachenie_polya_id='101') THEN RAISE EXCEPTION 'custom event failed'; END IF;
  IF NOT EXISTS(SELECT 1 FROM avenue_sales_projection.history WHERE f_083_id_sobytiya_izmeneniya_sdelki='e5' AND projection_ambiguous) THEN RAISE EXCEPTION 'ambiguity silently dropped'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM avenue_sales_projection.history WHERE f_083_id_sobytiya_izmeneniya_sdelki='e6' AND f_095_id_izmenennogo_polzovatelskogo_pol='2302381' AND f_096_predydushchee_znachenie_polya_id='101' AND f_097_novoe_znachenie_polya_id::jsonb='["101","102"]' AND NOT projection_ambiguous) THEN RAISE EXCEPTION 'multi-select direction lost'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM avenue_sales_projection.history WHERE f_083_id_sobytiya_izmeneniya_sdelki='e7' AND f_097_novoe_znachenie_polya='fixture extra' AND f_097_novoe_znachenie_polya_id IS NULL) THEN RAISE EXCEPTION 'additional service text fabricated as id'; END IF;
  IF NOT EXISTS(SELECT 1 FROM avenue_sales_projection.history WHERE record_id=110 AND f_083_id_sobytiya_izmeneniya_sdelki IS NULL AND f_085_data_i_vremya_izmeneniya_at IS NULL) THEN RAISE EXCEPTION 'invalid event silently accepted'; END IF;
  IF NOT EXISTS(SELECT 1 FROM avenue_sales_projection.stage_dictionary WHERE f_230_id_voronki_fiz_otdel='379278' AND f_232_id_etapa='142') THEN RAISE EXCEPTION 'dictionary failed'; END IF;
  BEGIN PERFORM raw_payload FROM public.source_records LIMIT 1; RAISE EXCEPTION 'raw payload exposed'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
