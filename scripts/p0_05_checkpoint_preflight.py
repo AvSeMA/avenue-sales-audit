@@ -33,7 +33,8 @@ def main():
         store.cycle_id=cycle
         completed={r[0] for r in db.execute("SELECT stream_name FROM public.ingestion_checkpoints WHERE source_name='amocrm' AND stream_name LIKE %s AND checkpoint_value='complete'",(f"full:{store.start_date}:batch:{cycle}:%",))}
         expected=expected_batch_keys(store,current,historical,cutoff)
-        if cycle!=23 or len(completed)!=309 or not completed.issubset(expected):
+        digest=hashlib.sha256("\n".join(sorted(completed)).encode()).hexdigest()
+        if cycle!=23 or len(completed)!=309 or digest!="957d6fccee7db0d596ec1c64e7d48769765ede4a062c67b6722526e1214bf7cc" or not completed.issubset(expected):
             raise RuntimeError("approved checkpoint baseline mismatch")
         print(f"PASS: actual legacy checkpoints matched {len(completed & expected)}/{len(completed)}; expected {len(expected)}; cycle={cycle}; no API requests or writes")
         db.rollback()
