@@ -1,0 +1,1 @@
+GRANT SELECT (record_key) ON public.source_records TO avenue_math_reader;
