@@ -1,0 +1,72 @@
+name: P0-09 reference and HTTP validation
+on:
+  push:
+    branches: [integration/p0-sales-staging-20261212]
+    paths: ['tests/fixtures/sales/**','tests/test_p0_09_sales_reference.py','sales-dashboard/**','.github/workflows/p0-09-reference.yml']
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local_fixture_only
+          POSTGRES_DB: p009_fixture
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d p009_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: local_fixture_only
+      PGDATABASE: p009_fixture
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m unittest discover -s tests -p test_p0_09_sales_reference.py -v
+      - name: Independent SQL compare all metric IDs against reference
+        run: |
+          psql -v ON_ERROR_STOP=1 -At -F '|' -f tests/fixtures/sales/p0_09_reference.sql > /tmp/p009.txt
+          python - <<'PY'
+          import json
+          from decimal import Decimal
+          expected=json.load(open("tests/fixtures/sales/p0_09_reference.json"))["expected"]
+          scalar,primary,extra=(json.loads(s,parse_float=Decimal,parse_int=Decimal) for s in open("/tmp/p009.txt").read().strip().split("|"))
+          actual=dict(scalar)
+          for key in map(str,range(16,21)):
+              actual[key]={group:values[key] for group,values in primary.items()}
+          actual["26"]=extra
+          assert set(actual)==set(expected)==set(map(str,range(1,38)))
+          def check(a,b):
+              if isinstance(b,dict):
+                  assert set(a)==set(b)
+                  for k,v in b.items(): check(a[k],v)
+              elif b is None: assert a is None
+              else: assert abs(Decimal(a)-Decimal(b))<=Decimal("0.000000000001"),(a,b)
+          for k,v in expected.items(): check(actual[k],v)
+          print("PASS: independent SQL reference 37/37 contract checks; 35 numeric/group metrics, cancellation 2 explicitly unavailable")
+          PY
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: sales-dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+        env:
+          SUPABASE_URL: http://127.0.0.1:54321
+          SUPABASE_ANON_KEY: synthetic-anon-only
+          SUPABASE_SERVICE_ROLE_KEY: synthetic-server-only
