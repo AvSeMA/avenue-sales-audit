@@ -65,7 +65,8 @@ CREATE VIEW avenue_sales_projection.history WITH (security_barrier=true) AS
  CASE WHEN f.field_id IN ('2302383','2302385') THEN a.custom->>'enum_id' END AS f_097_novoe_znachenie_polya_id,
  b.status->>'pipeline_id' AS f_098_predydushchaya_voronka_id,
  a.status->>'pipeline_id' AS f_099_novaya_voronka_id,
- s.raw_payload->>'type' AS source_event_type
+ s.raw_payload->>'type' AS source_event_type,
+ (jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_before[*].custom_field_value'))>1 OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_after[*].custom_field_value'))>1 OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_before[*].lead_status'))>1 OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_after[*].lead_status'))>1 OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_before[*].responsible_user'))>1 OR jsonb_array_length(jsonb_path_query_array(s.raw_payload,'$.value_after[*].responsible_user'))>1) AS projection_ambiguous
  FROM public.source_records s
  CROSS JOIN LATERAL (SELECT
   jsonb_path_query_first(s.raw_payload,'$.value_before[*].lead_status') status,
@@ -83,14 +84,14 @@ CREATE VIEW avenue_sales_projection.stage_dictionary WITH (security_barrier=true
  SELECT record_id,raw_payload->>'pipeline_id' AS f_230_id_voronki_fiz_otdel,
  raw_payload->>'id' AS f_232_id_etapa,raw_payload->>'name' AS f_233_nazvanie_etapa
  FROM public.source_records WHERE section_id=12 AND record_kind='pipeline_statuses' AND analysis_run_id IS NULL;
-RESET ROLE;
-REVOKE CREATE ON SCHEMA avenue_sales_projection FROM avenue_sales_projector;
 REVOKE ALL ON ALL TABLES IN SCHEMA avenue_sales_projection FROM PUBLIC,anon,authenticated,service_role,avenue_amocrm,avenue_radist,avenue_onlinepbx,avenue_summari,avenue_dashboard;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA avenue_sales_projection FROM PUBLIC,anon,authenticated,service_role,avenue_amocrm,avenue_radist,avenue_onlinepbx,avenue_summari,avenue_dashboard;
-GRANT USAGE ON SCHEMA avenue_sales_projection TO avenue_math_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA avenue_sales_projection TO avenue_math_reader;
 -- View functions are SECURITY INVOKER and do not read data; grant only these pure converters.
 GRANT EXECUTE ON FUNCTION avenue_sales_projection.epoch(text),avenue_sales_projection.amount(text) TO avenue_math_reader;
+RESET ROLE;
+REVOKE CREATE ON SCHEMA avenue_sales_projection FROM avenue_sales_projector;
+GRANT USAGE ON SCHEMA avenue_sales_projection TO avenue_math_reader;
 DO $check$
 BEGIN
  IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='avenue_sales_projector' AND (rolcanlogin OR rolbypassrls OR rolsuper OR rolcreaterole OR rolcreatedb)) THEN RAISE EXCEPTION 'unsafe projection owner'; END IF;
